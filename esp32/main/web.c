@@ -115,7 +115,7 @@ static esp_err_t status_get(httpd_req_t *req)
              hsi_camera_ready() ? "true" : "false", hsi_camera_sensor_name(), hsi_camera_width(), hsi_camera_height(),
              hsi_camera_mono() ? "true" : "false", hsi_camera_chip_id(), cam.stage, cam.error, cam.i2c_found,
              (unsigned long)cam.frames_ok, (unsigned long)cam.frames_failed, storage_ready() ? "true" : "false",
-             total >> 20, free_b >> 20, net_is_station() ? "station" : "access point", net_ip(), ts,
+             total >> 20, free_b >> 20, net_mode(), net_ip(), ts,
              esp_timer_get_time() / 1000000);
     return send_json(req, "200 OK", body);
 }

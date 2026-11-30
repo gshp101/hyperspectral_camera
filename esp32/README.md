@@ -213,14 +213,15 @@ After the first flash you can rebuild and reflash in one go with
 
 ### 9. Connect to the scanner over Wi-Fi
 
-The scanner runs in one of two modes:
+The scanner runs in one of two modes. A hardware switch can force hub mode, see
+[Wi-Fi: hub or station](#wi-fi-hub-or-station).
 
-- **Station** (joins your network): used when a network is set in menuconfig. The log
-  prints the address, for example `http://192.168.1.57/`. Open it in a browser on any
-  computer or phone on the same network.
-- **Hub** (its own access point): used when no network is set, or when it cannot join
-  the network within 20 seconds (the log says `falling back to access point`). Join the
-  Wi-Fi network `hsi-scanner` with password `hyperspectral`, then browse to
+- **Station** (joins your network): used when the switch is open or not wired, and a network
+  is set in menuconfig. The log prints the address, for example `http://192.168.1.57/`. Open
+  it in a browser on any computer or phone on the same network.
+- **Hub** (its own access point): used when the switch is closed, when no network is set, or
+  when it cannot join the network within 20 seconds (the log says `falling back to access
+  point`). Join the Wi-Fi network `hsi-scanner` with password `hyperspectral`, then browse to
   <http://192.168.4.1/>. The name and password are under menuconfig -> Hyperspectral
   scanner -> Wi-Fi. Your computer has no internet while it is on this network.
 
@@ -379,6 +380,27 @@ The C6 firmware is Espressif's standard ESP-Hosted coprocessor build
 `main/idf_component.yml` pins ESP-Hosted to the 3.1 series to match it. To move to a newer
 ESP-Hosted, change that pin, run `idf.py build` once, then `tools/build_c6_firmware.sh` to
 rebuild the C6 image, and build and flash the P4 again.
+
+## Wi-Fi: hub or station
+
+A switch picks how the scanner does Wi-Fi when it powers up:
+
+| Switch | Mode | How to reach it |
+|---|---|---|
+| Open (default, also when nothing is wired) | **Station**: joins the network set in menuconfig | <http://hsi-scanner.local/> or `http://<ip shown in the log>/` |
+| Closed | **Hub**: runs its own network, `hsi-scanner` (password `hyperspectral`) | join that network, then <http://192.168.4.1/> or <http://hsi-scanner.local/> |
+
+Wire a plain on/off switch between **GPIO32** and **GND**. The pin uses the P4's internal
+pull-up, so no resistor is needed. Don't connect the switch to 3.3 V or 5 V. The firmware uses
+GPIO32 for nothing else. Find it by the number printed next to the header, or pick another pin under menuconfig -> Hyperspectral scanner -> Wi-Fi -> Hub mode switch GPIO (-1 turns the
+switch off). "Hub mode when the switch is closed" can be unticked to swap the sense.
+
+The switch is read only at boot, so flip it and then press reset. In station mode the scanner
+still falls back to hub mode if it cannot join the network within 20 seconds, and runs as a hub
+whenever no network is set. The hub network name, password, channel and client limit are in the
+same menu. In hub mode there is no internet time server, so the web page sets the scanner's clock
+from the browser when it loads. `/api/status` reports the mode as `"wifi": "station"`, `"hub"`
+or `"hub (fallback)"`.
 
 ## Board settings to check
 

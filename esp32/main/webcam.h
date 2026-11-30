@@ -28,3 +28,8 @@ esp_err_t webcam_decode(uint32_t *seq, uint32_t timeout_ms, const uint8_t **rgb,
 // Like the Pi scan loop: the centre column of a new frame, top to bottom, as RGB888.
 // line must hold 3 * height bytes. Writes the number of pixels to *pixels.
 esp_err_t webcam_grab_center_column(uint8_t *line, size_t line_size, uint16_t *pixels, uint32_t timeout_ms);
+
+// Like webcam_grab_center_column, but samples the n points (cols[k], rows[k]) of a new frame
+// (bilinear, RGB888). Points outside the picture come out black. Used for the registered line.
+esp_err_t webcam_grab_points(const float *cols, const float *rows, uint16_t n, uint8_t *line, size_t line_size,
+                             uint32_t timeout_ms);

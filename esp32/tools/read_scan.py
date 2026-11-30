@@ -15,7 +15,12 @@ As a library:
     scan = ScanFile('SCAN_00003.hsi')
     for frame in scan:            # dicts like the Pi's per-frame records
         frame['picam']            # uint16 (h, w) raw window, 12-bit values
-        frame['frameLine']        # uint8 (pixels, 3) webcam centre column, RGB
+        frame['frameLine']        # uint8 (pixels, 3) webcam line, RGB
+
+The webcam line depends on the header's "line": "registered" (scans taken with the
+registration calibration) has one pixel per raw window row, the webcam pixel that saw the
+same point; "centre_column" (older scans, or no registration) is the webcam's centre column.
+When the header's "smile" has "applied": true, the raw windows were already corrected.
 """
 import argparse
 import glob
@@ -127,6 +132,10 @@ def main():
     print('%s: %d frames, sweep %s deg, exposure %s us, window %s-%s, %s' % (
         os.path.basename(args.scan), len(scan), h['angle'], h['exposure_us'],
         h['window']['ul'], h['window']['lr'], 'complete' if scan.footer.get('success') else 'INCOMPLETE'))
+    line = h.get('line', 'centre_column')
+    print('webcam line: %s; smile correction: %s' % (
+        'registered to the window rows' if line == 'registered' else 'centre column',
+        'applied' if h.get('smile', {}).get('applied') else 'not applied'))
     if len(scan):
         print('angles %.3f to %.3f deg, %.1f s' % (scan[0]['angle'], scan[len(scan) - 1]['angle'],
                                                   scan[len(scan) - 1]['time']))

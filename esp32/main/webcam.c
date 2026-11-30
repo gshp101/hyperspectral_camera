@@ -254,3 +254,32 @@ esp_err_t webcam_grab_center_column(uint8_t *line, size_t line_size, uint16_t *p
     *pixels = h;
     return ESP_OK;
 }
+
+esp_err_t webcam_grab_points(const float *cols, const float *rows, uint16_t n, uint8_t *line, size_t line_size,
+                             uint32_t timeout_ms)
+{
+    static uint32_t seq;
+    const uint8_t *rgb;
+    uint16_t w, h, stride;
+    ESP_RETURN_ON_FALSE(line_size >= (size_t)n * 3, ESP_ERR_INVALID_SIZE, TAG, "line buffer too small");
+    ESP_RETURN_ON_ERROR(webcam_decode(&seq, timeout_ms, &rgb, &w, &h, &stride), TAG, "decode");
+    for (uint16_t k = 0; k < n; k++) {
+        float x = cols[k], y = rows[k];
+        uint8_t *o = line + k * 3;
+        if (!(x >= 0 && y >= 0 && x <= w - 1 && y <= h - 1)) {
+            o[0] = o[1] = o[2] = 0;   // outside the webcam picture
+            continue;
+        }
+        int x0 = (int)x, y0 = (int)y;
+        x0 = x0 >= w - 1 ? w - 2 : x0;
+        y0 = y0 >= h - 1 ? h - 2 : y0;
+        float fx = x - x0, fy = y - y0;
+        const uint8_t *p = rgb + ((size_t)y0 * stride + x0) * 3, *q = p + (size_t)stride * 3;
+        for (int c = 0; c < 3; c++) {
+            float a = p[c] + fx * (p[c + 3] - p[c]);
+            float b = q[c] + fx * (q[c + 3] - q[c]);
+            o[c] = (uint8_t)(a + fy * (b - a) + 0.5f);
+        }
+    }
+    return ESP_OK;
+}

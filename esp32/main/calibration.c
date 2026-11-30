@@ -1,4 +1,5 @@
 #include "calibration.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,13 @@ static calibration_t s_cal;
 static cJSON *s_json;   // the whole file, kept so a save keeps the fields we do not use
 static SemaphoreHandle_t s_lock;
 
+static void slit_default(cal_slit_t *s)
+{
+    memset(s, 0, sizeof(*s));
+    s->x = CAL_RAW_W / 2.0;
+    s->cy = CAL_RAW_H / 2.0;
+}
+
 static void set_defaults(void)
 {
     memset(&s_cal, 0, sizeof(s_cal));
@@ -28,6 +36,7 @@ static void set_defaults(void)
     s_cal.band_bottom = CONFIG_HSI_FOV_BAND_BOTTOM;
     s_cal.target_x = -1;   // no target until a calibration is loaded
     s_cal.target_y = -1;
+    slit_default(&s_cal.slit);
 }
 
 static bool get_pair(const cJSON *obj, const char *key, int *a, int *b)
@@ -43,6 +52,38 @@ static bool get_pair(const cJSON *obj, const char *key, int *a, int *b)
     *a = (int)x->valuedouble;
     *b = (int)y->valuedouble;
     return true;
+}
+
+static double get_num(const cJSON *obj, const char *key, double def)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return cJSON_IsNumber(v) ? v->valuedouble : def;
+}
+
+// Reads up to n numbers from an array; returns how many were read.
+static int get_nums(const cJSON *obj, const char *key, double *out, int n)
+{
+    const cJSON *arr = cJSON_GetObjectItemCaseSensitive(obj, key);
+    if (!cJSON_IsArray(arr)) {
+        return 0;
+    }
+    int k = 0;
+    const cJSON *e;
+    cJSON_ArrayForEach(e, arr) {
+        if (k >= n || !cJSON_IsNumber(e)) {
+            break;
+        }
+        out[k++] = e->valuedouble;
+    }
+    return k;
+}
+
+static void get_str(const cJSON *obj, const char *key, char *out, size_t len)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
+    if (cJSON_IsString(v)) {
+        strlcpy(out, v->valuestring, len);
+    }
 }
 
 static char *read_file(const char *path, size_t *len)
@@ -67,6 +108,60 @@ static char *read_file(const char *path, size_t *len)
     }
     fclose(f);
     return buf;
+}
+
+static void load_registration(const cJSON *o)
+{
+    cal_registration_t *r = &s_cal.reg;
+    cm_warp_t *w = &r->warp;
+    w->degree = (int)get_num(o, "degree", 0);
+    w->cx = get_num(o, "cx", CAL_RAW_W / 2.0);
+    w->cy = get_num(o, "cy", CAL_RAW_H / 2.0);
+    w->norm = get_num(o, "norm", CAL_RAW_W / 2.0);
+    int nb = w->degree >= 2 ? 6 : 3;
+    int w_ok = 0, h_ok = 0;
+    if ((w->degree != 1 && w->degree != 2) || w->norm <= 0 || get_nums(o, "col", w->col, CM_BASIS) < nb ||
+        get_nums(o, "row", w->row, CM_BASIS) < nb || !get_pair(o, "webcam_size", &w_ok, &h_ok)) {
+        ESP_LOGW(TAG, "registration in %s is incomplete, ignored", CAL_PATH);
+        return;
+    }
+    r->webcam_w = w_ok;
+    r->webcam_h = h_ok;
+    r->ncc = get_num(o, "ncc", 0);
+    r->overlap = get_num(o, "overlap", 0);
+    r->scale = get_num(o, "scale", 0);
+    r->rotation_deg = get_num(o, "rotation_deg", 0);
+    r->mirrored = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "mirrored"));
+    r->exposure_us = get_num(o, "exposure_us", 0);
+    get_str(o, "time", r->time, sizeof(r->time));
+    r->valid = true;
+}
+
+static void load_smile(const cJSON *o)
+{
+    cal_smile_t *s = &s_cal.smile;
+    cm_smile_t *f = &s->fit;
+    f->degree = (int)get_num(o, "degree", -1);
+    f->yc = get_num(o, "yc", 0);
+    f->ys = get_num(o, "ys", 0);
+    if (f->degree < 0 || f->degree > CM_SMILE_MAX_DEGREE || f->ys <= 0 ||
+        get_nums(o, "coeffs", f->c, CM_SMILE_MAX_DEGREE + 1) < f->degree + 1) {
+        ESP_LOGW(TAG, "smile in %s is incomplete, ignored", CAL_PATH);
+        return;
+    }
+    f->y_ref = get_num(o, "y_ref", f->yc);
+    f->rms_px = get_num(o, "rms_px", 0);
+    f->max_abs_px = get_num(o, "max_abs_px", 0);
+    int a, b, c, d;
+    if (get_pair(o, "columns", &a, &b) && get_pair(o, "rows", &c, &d)) {
+        s->x0 = a;
+        s->x1 = b;
+        s->y0 = c;
+        s->y1 = d;
+    }
+    s->exposure_us = get_num(o, "exposure_us", 0);
+    get_str(o, "time", s->time, sizeof(s->time));
+    s->valid = true;
 }
 
 esp_err_t calibration_load(void)
@@ -114,11 +209,29 @@ esp_err_t calibration_load(void)
     if (cJSON_IsString(src)) {
         strlcpy(s_cal.source, src->valuestring, sizeof(s_cal.source));
     }
+    const cJSON *o = cJSON_GetObjectItemCaseSensitive(root, "registration");
+    if (cJSON_IsObject(o)) {
+        load_registration(o);
+    }
+    o = cJSON_GetObjectItemCaseSensitive(root, "slit");
+    if (cJSON_IsObject(o)) {
+        s_cal.slit.x = get_num(o, "x", s_cal.slit.x);
+        s_cal.slit.cy = get_num(o, "cy", s_cal.slit.cy);
+        s_cal.slit.dxdy = get_num(o, "dxdy", 0);
+        s_cal.slit.contrast = get_num(o, "contrast", 0);
+        s_cal.slit.measured = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "measured"));
+        get_str(o, "time", s_cal.slit.time, sizeof(s_cal.slit.time));
+    }
+    o = cJSON_GetObjectItemCaseSensitive(root, "smile");
+    if (cJSON_IsObject(o)) {
+        load_smile(o);
+    }
     s_cal.loaded = true;
     s_json = root;
-    ESP_LOGI(TAG, "loaded %s: window %u,%u-%u,%u band %d-%d target %d,%d offset %d,%d", CAL_PATH,
-             s_cal.win_x0, s_cal.win_y0, s_cal.win_x1, s_cal.win_y1, s_cal.band_top, s_cal.band_bottom,
-             s_cal.target_x, s_cal.target_y, s_cal.offset_x, s_cal.offset_y);
+    ESP_LOGI(TAG, "loaded %s: window %u,%u-%u,%u band %d-%d target %d,%d offset %d,%d, registration %s, smile %s",
+             CAL_PATH, s_cal.win_x0, s_cal.win_y0, s_cal.win_x1, s_cal.win_y1, s_cal.band_top, s_cal.band_bottom,
+             s_cal.target_x, s_cal.target_y, s_cal.offset_x, s_cal.offset_y, s_cal.reg.valid ? "yes" : "no",
+             s_cal.smile.valid ? "yes" : "no");
     return ESP_OK;
 }
 
@@ -127,24 +240,13 @@ const calibration_t *calibration_get(void)
     return &s_cal;
 }
 
-esp_err_t calibration_set_offset_at(int col, int row)
+// Writes s_json to the card. A temporary file first, so a power cut cannot leave a
+// half-written calibration. Call with s_lock held.
+static esp_err_t save_locked(void)
 {
-    if (!s_cal.loaded || s_cal.target_x < 0) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_cal.offset_x = col - s_cal.target_x;
-    s_cal.offset_y = row - s_cal.target_y;
-    cJSON *arr = cJSON_CreateIntArray((const int[]){s_cal.offset_x, s_cal.offset_y}, 2);
-    if (cJSON_GetObjectItemCaseSensitive(s_json, "webcam_offset")) {
-        cJSON_ReplaceItemInObjectCaseSensitive(s_json, "webcam_offset", arr);
-    } else {
-        cJSON_AddItemToObject(s_json, "webcam_offset", arr);
-    }
     char *text = cJSON_Print(s_json);
     esp_err_t err = ESP_FAIL;
     if (text) {
-        // Write a temporary file first so a power cut cannot leave a half-written calibration.
         FILE *f = fopen(CAL_PATH ".tmp", "wb");
         if (f) {
             size_t n = strlen(text);
@@ -157,7 +259,175 @@ esp_err_t calibration_set_offset_at(int col, int row)
         }
         cJSON_free(text);
     }
+    if (err == ESP_OK) {
+        s_cal.loaded = true;
+    }
+    return err;
+}
+
+// Starts a new calibration.json when the card had none.
+static void ensure_json_locked(void)
+{
+    if (!s_json) {
+        s_json = cJSON_CreateObject();
+        cJSON_AddStringToObject(s_json, "source", "esp32");
+        cJSON_AddNumberToObject(s_json, "version", 1);
+        strlcpy(s_cal.source, "esp32", sizeof(s_cal.source));
+    }
+}
+
+static void put_item_locked(const char *key, cJSON *item)
+{
+    ensure_json_locked();
+    if (cJSON_GetObjectItemCaseSensitive(s_json, key)) {
+        cJSON_ReplaceItemInObjectCaseSensitive(s_json, key, item);
+    } else {
+        cJSON_AddItemToObject(s_json, key, item);
+    }
+}
+
+static cJSON *doubles(const double *v, int n)
+{
+    return cJSON_CreateDoubleArray(v, n);
+}
+
+esp_err_t calibration_set_offset_at(int col, int row)
+{
+    if (!s_cal.loaded || s_cal.target_x < 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_cal.offset_x = col - s_cal.target_x;
+    s_cal.offset_y = row - s_cal.target_y;
+    put_item_locked("webcam_offset", cJSON_CreateIntArray((const int[]){s_cal.offset_x, s_cal.offset_y}, 2));
+    esp_err_t err = save_locked();
     xSemaphoreGive(s_lock);
     ESP_LOGI(TAG, "webcam offset set to %d,%d (%s)", s_cal.offset_x, s_cal.offset_y, esp_err_to_name(err));
     return err;
+}
+
+esp_err_t calibration_save_registration(const cal_registration_t *r)
+{
+    const cm_warp_t *w = &r->warp;
+    int nb = w->degree >= 2 ? 6 : 3;
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "about", "picam raw (x,y) -> webcam (col,row): sum coeff[k]*phi_k(xn,yn), "
+                                        "xn=(x-cx)/norm, yn=(y-cy)/norm, phi=1,xn,yn,xn^2,xn*yn,yn^2");
+    cJSON_AddNumberToObject(o, "degree", w->degree);
+    cJSON_AddNumberToObject(o, "cx", w->cx);
+    cJSON_AddNumberToObject(o, "cy", w->cy);
+    cJSON_AddNumberToObject(o, "norm", w->norm);
+    cJSON_AddItemToObject(o, "col", doubles(w->col, nb));
+    cJSON_AddItemToObject(o, "row", doubles(w->row, nb));
+    cJSON_AddItemToObject(o, "webcam_size", cJSON_CreateIntArray((const int[]){r->webcam_w, r->webcam_h}, 2));
+    cJSON_AddItemToObject(o, "picam_size", cJSON_CreateIntArray((const int[]){CAL_RAW_W, CAL_RAW_H}, 2));
+    cJSON_AddNumberToObject(o, "ncc", r->ncc);
+    cJSON_AddNumberToObject(o, "overlap", r->overlap);
+    cJSON_AddNumberToObject(o, "scale", r->scale);
+    cJSON_AddNumberToObject(o, "rotation_deg", r->rotation_deg);
+    cJSON_AddBoolToObject(o, "mirrored", r->mirrored);
+    cJSON_AddNumberToObject(o, "exposure_us", r->exposure_us);
+    cJSON_AddStringToObject(o, "time", r->time);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_cal.reg = *r;
+    s_cal.reg.valid = true;
+    put_item_locked("registration", o);
+    esp_err_t err = save_locked();
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+static cJSON *slit_json(const cal_slit_t *s)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "about", "slit raw column = x + dxdy*(y-cy) with the grating out");
+    cJSON_AddNumberToObject(o, "x", s->x);
+    cJSON_AddNumberToObject(o, "cy", s->cy);
+    cJSON_AddNumberToObject(o, "dxdy", s->dxdy);
+    cJSON_AddBoolToObject(o, "measured", s->measured);
+    cJSON_AddNumberToObject(o, "contrast", s->contrast);
+    cJSON_AddStringToObject(o, "time", s->time);
+    return o;
+}
+
+esp_err_t calibration_save_slit(const cal_slit_t *s)
+{
+    cJSON *o = slit_json(s);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_cal.slit = *s;
+    put_item_locked("slit", o);
+    esp_err_t err = save_locked();
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+esp_err_t calibration_save_smile(const cal_smile_t *s)
+{
+    const cm_smile_t *f = &s->fit;
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "about", "spectrum of raw row y sits shift(y) pixels right of row y_ref: "
+                                        "shift = sum coeffs[k]*((y-yc)/ys)^k");
+    cJSON_AddNumberToObject(o, "degree", f->degree);
+    cJSON_AddNumberToObject(o, "yc", f->yc);
+    cJSON_AddNumberToObject(o, "ys", f->ys);
+    cJSON_AddItemToObject(o, "coeffs", doubles(f->c, f->degree + 1));
+    cJSON_AddNumberToObject(o, "y_ref", f->y_ref);
+    cJSON_AddNumberToObject(o, "rms_px", f->rms_px);
+    cJSON_AddNumberToObject(o, "max_abs_px", f->max_abs_px);
+    cJSON_AddItemToObject(o, "columns", cJSON_CreateIntArray((const int[]){s->x0, s->x1}, 2));
+    cJSON_AddItemToObject(o, "rows", cJSON_CreateIntArray((const int[]){s->y0, s->y1}, 2));
+    cJSON_AddNumberToObject(o, "exposure_us", s->exposure_us);
+    cJSON_AddStringToObject(o, "time", s->time);
+    // Measured block shifts, for checking the fit: [row, shift px, weight (0 = rejected)].
+    cJSON *pts = cJSON_CreateArray();
+    for (int b = 0; b < f->nblocks; b++) {
+        cJSON *p = cJSON_CreateArray();
+        cJSON_AddItemToArray(p, cJSON_CreateNumber(roundf(f->block_y[b] * 10) / 10));
+        cJSON_AddItemToArray(p, cJSON_CreateNumber(roundf(f->block_shift[b] * 1000) / 1000));
+        cJSON_AddItemToArray(p, cJSON_CreateNumber(roundf(f->block_weight[b] * 100) / 100));
+        cJSON_AddItemToArray(pts, p);
+    }
+    cJSON_AddItemToObject(o, "blocks", pts);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_cal.smile = *s;
+    s_cal.smile.valid = true;
+    put_item_locked("smile", o);
+    esp_err_t err = save_locked();
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+esp_err_t calibration_clear(const char *what)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    esp_err_t err = ESP_OK;
+    if (strcmp(what, "registration") == 0) {
+        memset(&s_cal.reg, 0, sizeof(s_cal.reg));
+    } else if (strcmp(what, "smile") == 0) {
+        memset(&s_cal.smile, 0, sizeof(s_cal.smile));
+    } else if (strcmp(what, "slit") == 0) {
+        slit_default(&s_cal.slit);
+    } else {
+        err = ESP_ERR_INVALID_ARG;
+    }
+    if (err == ESP_OK && s_json) {
+        cJSON_DeleteItemFromObjectCaseSensitive(s_json, what);
+        err = save_locked();
+    }
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+double calibration_slit_x(double y)
+{
+    return s_cal.slit.x + s_cal.slit.dxdy * (y - s_cal.slit.cy);
+}
+
+bool calibration_webcam_point(double y, double *col, double *row)
+{
+    if (!s_cal.reg.valid) {
+        return false;
+    }
+    cm_warp_apply(&s_cal.reg.warp, calibration_slit_x(y), y, col, row);
+    return true;
 }

@@ -1,4 +1,5 @@
 #include <ctype.h>
+#include <math.h>
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,7 @@
 #include "webcam.h"
 #include "scan.h"
 #include "calibration.h"
+#include "cal_steps.h"
 #include "esp_heap_caps.h"
 #include "storage.h"
 #include "net.h"
@@ -138,8 +140,8 @@ static esp_err_t capture_get(httpd_req_t *req)
     if (!hsi_camera_ready() || !storage_ready()) {
         return send_json(req, "503 Service Unavailable", "{\"error\":\"camera or SD card not ready\"}");
     }
-    if (scan_running()) {
-        return send_json(req, "409 Conflict", "{\"error\":\"a scan is running\"}");
+    if (scan_running() || calsteps_busy()) {
+        return send_json(req, "409 Conflict", "{\"error\":\"a scan or calibration shot is running\"}");
     }
     char v[128];
     hsi_capture_params_t p = {.exposure_us = 66666, .analog_gain = 1.0f, .pattern = IMX477_TEST_PATTERN_OFF};
@@ -389,6 +391,9 @@ static esp_err_t webcam_test_get(httpd_req_t *req)
     if (!webcam_connected()) {
         return send_json(req, "503 Service Unavailable", "{\"error\":\"no webcam\"}");
     }
+    if (scan_running() || calsteps_busy()) {
+        return send_json(req, "409 Conflict", "{\"error\":\"a scan or calibration shot is running\"}");
+    }
     static uint8_t line[3 * 2160];
     uint16_t n = 0;
     int64_t t0 = esp_timer_get_time();
@@ -468,13 +473,146 @@ static esp_err_t calibration_get_handler(httpd_req_t *req)
     const calibration_t *c = calibration_get();
     char src[2 * sizeof(c->source)];
     json_escape(c->source, src, sizeof(src));
-    char body[384];
+    const size_t size = 1600;
+    char *body = malloc(size);
+    if (!body) {
+        return httpd_resp_send_500(req);
+    }
+    int n = snprintf(body, size,
+                     "{\"loaded\":%s,\"source\":\"%s\",\"window\":{\"ul\":[%u,%u],\"lr\":[%u,%u]},"
+                     "\"scan_band\":[%d,%d],\"target\":{\"center\":[%d,%d],\"radius\":%d},\"webcam_offset\":[%d,%d],"
+                     "\"slit\":{\"x\":%.2f,\"cy\":%.1f,\"dxdy\":%.5f,\"measured\":%s,\"time\":\"%s\"}",
+                     c->loaded ? "true" : "false", src, c->win_x0, c->win_y0, c->win_x1, c->win_y1, c->band_top,
+                     c->band_bottom, c->target_x, c->target_y, c->target_r, c->offset_x, c->offset_y, c->slit.x,
+                     c->slit.cy, c->slit.dxdy, c->slit.measured ? "true" : "false", c->slit.time);
+    const cal_registration_t *r = &c->reg;
+    if (r->valid) {
+        n += snprintf(body + n, size - n,
+                      ",\"registration\":{\"time\":\"%s\",\"ncc\":%.3f,\"overlap\":%.2f,\"scale\":%.4f,"
+                      "\"rotation_deg\":%.2f,\"mirrored\":%s,\"webcam_size\":[%u,%u]},\"slit_line\":[",
+                      r->time, r->ncc, r->overlap, r->scale, r->rotation_deg, r->mirrored ? "true" : "false",
+                      r->webcam_w, r->webcam_h);
+        // Where the slit falls on the viewfinder: 9 points from the top to the bottom window row.
+        for (int k = 0; k <= 8; k++) {
+            double col, row, y = c->win_y0 + (c->win_y1 - 1 - c->win_y0) * k / 8.0;
+            calibration_webcam_point(y, &col, &row);
+            n += snprintf(body + n, size - n, "%s[%.1f,%.1f]", k ? "," : "", col, row);
+        }
+        n += snprintf(body + n, size - n, "]");
+    } else {
+        n += snprintf(body + n, size - n, ",\"registration\":null");
+    }
+    const cal_smile_t *sm = &c->smile;
+    if (sm->valid) {
+        n += snprintf(body + n, size - n,
+                      ",\"smile\":{\"time\":\"%s\",\"max_abs_px\":%.3f,\"rms_px\":%.3f,\"y_ref\":%.1f,"
+                      "\"shift_first_row\":%.3f,\"shift_last_row\":%.3f}",
+                      sm->time, sm->fit.max_abs_px, sm->fit.rms_px, sm->fit.y_ref,
+                      cm_smile_shift(&sm->fit, c->win_y0), cm_smile_shift(&sm->fit, c->win_y1 - 1));
+    } else {
+        n += snprintf(body + n, size - n, ",\"smile\":null");
+    }
+    snprintf(body + n, size - n, "}");
+    esp_err_t err = send_json(req, "200 OK", body);
+    free(body);
+    return err;
+}
+
+// ---- Calibration shots ----
+
+static esp_err_t calibrate_status_get(httpd_req_t *req)
+{
+    calsteps_status_t st;
+    calsteps_get_status(&st);
+    char msg[2 * sizeof(st.message)], body[2 * sizeof(st.message) + 160];
+    json_escape(st.message, msg, sizeof(msg));
     snprintf(body, sizeof(body),
-             "{\"loaded\":%s,\"source\":\"%s\",\"window\":{\"ul\":[%u,%u],\"lr\":[%u,%u]},"
-             "\"scan_band\":[%d,%d],\"target\":{\"center\":[%d,%d],\"radius\":%d},\"webcam_offset\":[%d,%d]}",
-             c->loaded ? "true" : "false", src, c->win_x0, c->win_y0, c->win_x1, c->win_y1, c->band_top,
-             c->band_bottom, c->target_x, c->target_y, c->target_r, c->offset_x, c->offset_y);
+             "{\"state\":\"%s\",\"step\":\"%s\",\"exposure_us\":%lu,\"elapsed_s\":%.1f,\"message\":\"%s\"}",
+             calsteps_state_name(st.state), calsteps_step_name(st.step), (unsigned long)st.exposure_us,
+             st.elapsed_ms / 1000.0, msg);
     return send_json(req, "200 OK", body);
+}
+
+// POST /api/calibrate/start?step=registration|slit|smile&exposure=0 (0 = automatic)
+static esp_err_t calibrate_start_post(httpd_req_t *req)
+{
+    char v[24];
+    if (!query_param(req, "step", v, sizeof(v))) {
+        return send_json(req, "400 Bad Request", "{\"error\":\"step missing\"}");
+    }
+    calstep_t step;
+    if (strcmp(v, "registration") == 0) {
+        step = CALSTEP_REGISTRATION;
+    } else if (strcmp(v, "slit") == 0) {
+        step = CALSTEP_SLIT;
+    } else if (strcmp(v, "smile") == 0) {
+        step = CALSTEP_SMILE;
+    } else {
+        return send_json(req, "400 Bad Request", "{\"error\":\"step must be registration, slit or smile\"}");
+    }
+    uint32_t exposure = 0;
+    if (query_param(req, "exposure", v, sizeof(v))) {
+        long e = atol(v);
+        exposure = (e >= 100 && e <= 1000000) ? e : 0;
+    }
+    if (s_motor_job != JOB_NONE) {
+        return send_json(req, "409 Conflict", "{\"error\":\"motor busy\"}");
+    }
+    if (xSemaphoreTake(s_capture_lock, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return send_json(req, "409 Conflict", "{\"error\":\"capture running\"}");
+    }
+    esp_err_t err = calsteps_start(step, exposure);
+    xSemaphoreGive(s_capture_lock);
+    if (err == ESP_ERR_INVALID_STATE) {
+        return send_json(req, "409 Conflict", "{\"error\":\"a scan or calibration shot is running\"}");
+    }
+    if (err != ESP_OK) {
+        return send_json(req, "500 Internal Server Error", "{\"error\":\"could not start\"}");
+    }
+    return send_json(req, "202 Accepted", "{\"started\":true}");
+}
+
+// POST /api/calibrate/clear?what=registration|slit|smile
+static esp_err_t calibrate_clear_post(httpd_req_t *req)
+{
+    char v[24];
+    if (!query_param(req, "what", v, sizeof(v))) {
+        return send_json(req, "400 Bad Request", "{\"error\":\"what missing\"}");
+    }
+    if (calsteps_busy() || scan_running()) {
+        return send_json(req, "409 Conflict", "{\"error\":\"a scan or calibration shot is running\"}");
+    }
+    esp_err_t err = calibration_clear(v);
+    if (err == ESP_ERR_INVALID_ARG) {
+        return send_json(req, "400 Bad Request", "{\"error\":\"what must be registration, slit or smile\"}");
+    }
+    if (err != ESP_OK) {
+        return send_json(req, "500 Internal Server Error", "{\"error\":\"could not save calibration.json\"}");
+    }
+    return calibration_get_handler(req);
+}
+
+// POST /api/calibrate/slit?x=1014&dxdy=0 : set the slit position by hand (raw column at the
+// frame's centre row, and its tilt).
+static esp_err_t calibrate_slit_post(httpd_req_t *req)
+{
+    char v[24];
+    if (!query_param(req, "x", v, sizeof(v))) {
+        return send_json(req, "400 Bad Request", "{\"error\":\"x missing\"}");
+    }
+    cal_slit_t slit = {.x = strtod(v, NULL), .cy = CAL_RAW_H / 2.0, .measured = false};
+    if (query_param(req, "dxdy", v, sizeof(v))) {
+        slit.dxdy = strtod(v, NULL);
+    }
+    if (slit.x < 0 || slit.x >= CAL_RAW_W || fabs(slit.dxdy) > 0.5) {
+        return send_json(req, "400 Bad Request", "{\"error\":\"x must be inside the frame\"}");
+    }
+    time_t now = time(NULL);
+    strftime(slit.time, sizeof(slit.time), "%Y-%m-%dT%H:%M:%S", localtime(&now));
+    if (calibration_save_slit(&slit) != ESP_OK) {
+        return send_json(req, "500 Internal Server Error", "{\"error\":\"could not save calibration.json\"}");
+    }
+    return calibration_get_handler(req);
 }
 
 // POST /api/calibration/offset?col=..&row=.. : the point on the webcam image the HQ camera
@@ -516,6 +654,8 @@ static esp_err_t scan_start_post(httpd_req_t *req)
         .win_y0 = calibration_get()->win_y0,
         .win_x1 = calibration_get()->win_x1,
         .win_y1 = calibration_get()->win_y1,
+        .use_registration = true,
+        .use_smile = true,
     };
     char v[96];
     if (query_param(req, "angle", v, sizeof(v))) {
@@ -541,6 +681,15 @@ static esp_err_t scan_start_post(httpd_req_t *req)
             p.win_x1 = c;
             p.win_y1 = d;
         }
+    }
+    if (query_param(req, "smile", v, sizeof(v))) {
+        p.use_smile = atoi(v) != 0;
+    }
+    if (query_param(req, "line", v, sizeof(v))) {
+        p.use_registration = strcmp(v, "centre") != 0 && strcmp(v, "center") != 0;
+    }
+    if (calsteps_busy()) {
+        return send_json(req, "409 Conflict", "{\"error\":\"a calibration shot is running\"}");
     }
     query_param(req, "comment", p.comment, sizeof(p.comment));
     esp_err_t err = scan_start(&p);
@@ -607,6 +756,10 @@ esp_err_t web_start(void)
         {.uri = "/api/scan/cancel", .method = HTTP_POST, .handler = scan_cancel_post},
         {.uri = "/api/calibration", .method = HTTP_GET, .handler = calibration_get_handler},
         {.uri = "/api/calibration/offset", .method = HTTP_POST, .handler = calibration_offset_post},
+        {.uri = "/api/calibrate/start", .method = HTTP_POST, .handler = calibrate_start_post},
+        {.uri = "/api/calibrate/status", .method = HTTP_GET, .handler = calibrate_status_get},
+        {.uri = "/api/calibrate/clear", .method = HTTP_POST, .handler = calibrate_clear_post},
+        {.uri = "/api/calibrate/slit", .method = HTTP_POST, .handler = calibrate_slit_post},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         httpd_register_uri_handler(server, &uris[i]);

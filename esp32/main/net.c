@@ -6,6 +6,7 @@
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
+#include "driver/gpio.h"
 #include "esp_wifi.h"     // provided by esp_wifi_remote on the P4, which has no radio of its own
 #include "sdkconfig.h"
 #include "net.h"
@@ -19,6 +20,7 @@ static const char *TAG = "net";
 static EventGroupHandle_t s_events;
 static int s_retries;
 static bool s_station;
+static const char *s_mode = "starting";
 static char s_ip[16] = "0.0.0.0";
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -47,7 +49,8 @@ static esp_err_t start_ap(void)
             .ssid = CONFIG_HSI_AP_SSID,
             .ssid_len = strlen(CONFIG_HSI_AP_SSID),
             .password = CONFIG_HSI_AP_PASSWORD,
-            .max_connection = 4,
+            .channel = CONFIG_HSI_AP_CHANNEL,
+            .max_connection = CONFIG_HSI_AP_MAX_CLIENTS,
             .authmode = strlen(CONFIG_HSI_AP_PASSWORD) >= 8 ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN,
         },
     };
@@ -59,8 +62,44 @@ static esp_err_t start_ap(void)
     return ESP_OK;
 }
 
+// Reads the hub/station switch once at boot. Returns true for hub mode.
+static bool hub_switch_on(void)
+{
+#if CONFIG_HSI_WIFI_MODE_GPIO >= 0
+    gpio_config_t io = {
+        .pin_bit_mask = 1ULL << CONFIG_HSI_WIFI_MODE_GPIO,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+    };
+    if (gpio_config(&io) != ESP_OK) {
+        ESP_LOGW(TAG, "hub switch GPIO%d unusable, ignoring it", CONFIG_HSI_WIFI_MODE_GPIO);
+        return false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));   // let the pull-up settle
+    // Majority of 5 reads, 2 ms apart, so switch bounce at power-up can't flip the mode.
+    int high = 0;
+    for (int i = 0; i < 5; i++) {
+        high += gpio_get_level(CONFIG_HSI_WIFI_MODE_GPIO);
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+    bool closed = high < 3;   // closed switch pulls the pin to GND
+#ifdef CONFIG_HSI_WIFI_HUB_WHEN_CLOSED
+    bool hub = closed;
+#else
+    bool hub = !closed;
+#endif
+    ESP_LOGI(TAG, "mode switch on GPIO%d is %s: %s mode", CONFIG_HSI_WIFI_MODE_GPIO,
+             closed ? "closed" : "open", hub ? "hub" : "station");
+    return hub;
+#else
+    return false;
+#endif
+}
+
 esp_err_t net_init(void)
 {
+    bool hub = hub_switch_on();
+
     ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif");
     esp_err_t err = esp_event_loop_create_default();
     ESP_RETURN_ON_FALSE(err == ESP_OK || err == ESP_ERR_INVALID_STATE, err, TAG, "event loop");
@@ -71,7 +110,14 @@ esp_err_t net_init(void)
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL));
 
-    if (strlen(CONFIG_HSI_WIFI_SSID) > 0) {
+    // Station mode joins the configured network. Hub mode (switch, or no network set)
+    // skips it and runs the scanner's own access point straight away.
+    if (hub) {
+        s_mode = "hub";
+    } else if (strlen(CONFIG_HSI_WIFI_SSID) == 0) {
+        s_mode = "hub";
+        ESP_LOGI(TAG, "no network set in menuconfig, running as a hub");
+    } else {
         esp_netif_t *sta = esp_netif_create_default_wifi_sta();
         esp_netif_set_hostname(sta, CONFIG_HSI_HOSTNAME);
         wifi_config_t wc = {0};
@@ -83,6 +129,7 @@ esp_err_t net_init(void)
         EventBits_t bits = xEventGroupWaitBits(s_events, CONNECTED_BIT | FAILED_BIT, pdFALSE, pdFALSE, pdMS_TO_TICKS(20000));
         if (bits & CONNECTED_BIT) {
             s_station = true;
+            s_mode = "station";
             ESP_LOGI(TAG, "joined \"%s\", browse to http://%s/", CONFIG_HSI_WIFI_SSID, s_ip);
             esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG(CONFIG_HSI_NTP_SERVER);
             esp_netif_sntp_init(&sntp);
@@ -93,6 +140,7 @@ esp_err_t net_init(void)
         ESP_LOGW(TAG, "could not join \"%s\", falling back to access point", CONFIG_HSI_WIFI_SSID);
         esp_wifi_stop();
         esp_netif_destroy_default_wifi(sta);
+        s_mode = "hub (fallback)";
     }
     return start_ap();
 }
@@ -100,6 +148,11 @@ esp_err_t net_init(void)
 bool net_is_station(void)
 {
     return s_station;
+}
+
+const char *net_mode(void)
+{
+    return s_mode;
 }
 
 const char *net_ip(void)

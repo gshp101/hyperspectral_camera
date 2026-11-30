@@ -4,8 +4,13 @@
 #include <stdbool.h>
 #include "esp_err.h"
 
-// Joins the configured network. If that fails (or no SSID is set), starts an
-// access point instead so the scanner can still be reached at 192.168.4.1.
+// Picks the Wi-Fi mode at boot from the hub switch (Kconfig HSI_WIFI_MODE_GPIO):
+//  - hub: runs the scanner's own access point; clients join it and browse to
+//    http://192.168.4.1/
+//  - station: joins the configured network. If that fails (or no SSID is set),
+//    falls back to hub mode so the scanner can still be reached.
 esp_err_t net_init(void);
 bool net_is_station(void);
+// "station", "hub", or "hub (fallback)" when joining the network failed.
+const char *net_mode(void);
 const char *net_ip(void);

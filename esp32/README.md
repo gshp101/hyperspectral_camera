@@ -3,10 +3,11 @@
 Port of the Raspberry Pi scanner in `code/CameraPi/` to an ESP32-P4. The full plan is in
 the project's port plan document. This folder is an ESP-IDF project.
 
-**Status: all five milestones in code.** HQ Camera (Sony IMX477) raw capture, the scan
-motor with limit-switch calibration, the USB webcam viewfinder and line grab, the scan
-loop, files on the microSD card, and the Pi calibration file. It is all controlled over
-Wi-Fi. It builds for the ESP32-P4 but has not been run on hardware yet.
+**Status: all five milestones in code, plus the registration and smile calibration shots.**
+HQ Camera (Sony IMX477) raw capture, the scan motor with limit-switch calibration, the USB
+webcam viewfinder and line grab, the scan loop, files on the microSD card, the Pi
+calibration file, and on-device registration and smile calibration. It is all controlled
+over Wi-Fi. It builds for the ESP32-P4 but has not been run on hardware yet.
 
 ## Hardware
 
@@ -91,8 +92,10 @@ menuconfig -> Hyperspectral scanner -> USB webcam). It can be plugged in or out 
 calibrates the motor first. It then moves to +45 degrees and, at each 1/16 step down to
 -45 degrees:
 
-1. grabs the centre column of a fresh webcam frame,
-2. captures one raw frame from the HQ Camera and keeps the calibration window,
+1. grabs the webcam line from a fresh webcam frame (the registered line, or the centre
+   column without a registration; see below),
+2. captures one raw frame from the HQ Camera and keeps the calibration window, with the
+   smile taken out when there is a smile calibration,
 3. writes both to the card,
 4. steps the motor.
 
@@ -136,6 +139,56 @@ To correct it, press **Set target offset** and click where the HQ camera target 
 is on the viewfinder. The new offset is saved back into `calibration.json`. Each scan
 header records which calibration it was taken with.
 
+## Registration and smile calibration
+
+Two shots taken on the scanner itself, from the **Calibration** box on the page. Results go
+into `hsi/calibration.json` (created if the card has none) and are used by every scan after.
+
+1. **Registration** (slit and grating out). Point at a flat, well lit, detailed scene (a
+   poster or newspaper) at your usual scanning distance, since the two cameras sit side by
+   side and the match is exact only at the distance it was taken. Press **Take registration
+   snapshot**. The HQ camera and the webcam each take one frame, and the scanner finds the
+   map from HQ camera pixels to webcam pixels (rotation, scale, mirror and shift by a
+   Fourier-Mellin search, then an affine and a quadratic fit to the image intensities). It
+   reports how well the two matched (above 0.5 is good), and the viewfinder then shows the
+   slit as a green line. Takes a few seconds.
+2. **Slit position** (optional; grating out, slit in, evenly lit). **Find slit** locates the
+   slit line on the HQ camera frame. Without it the slit is taken to be at the centre column
+   of the frame (1014). It can also be typed in by hand.
+3. **Smile** (slit and grating in). Point at a broadband source that fills the slit.
+   Daylight (a white card in sun, or the sky) is best, since its absorption lines give sharp
+   features to match. A halogen lamp works too. Press **Take smile shot**. Each block of 8
+   rows is matched against the centre rows, colour by colour, and a quadratic is fitted to
+   the shifts. The centre rows keep their wavelengths.
+
+Exposure is automatic unless one is typed in. The page warns if the shot was saturated or
+dim. Each shot keeps its raw frame on the card (`CAL_REG.r12`, `CAL_SLIT.r12`,
+`CAL_SMILE.r12`, each with a `.json`, plus the webcam's `CAL_REG.jpg`).
+
+**During a scan**, with a registration the webcam line has one pixel per raw window row:
+the webcam pixel that sees the same point as that row of the slit (`"line": "registered"`
+in the scan header). Without one, it is the webcam's centre column as before. With a smile
+calibration, each raw window row is shifted back by its smile before it is written. The
+shift moves in whole Bayer cells plus a fraction, interpolating between pixels of the same
+colour, so the Bayer pattern is kept. The scan header records the smile curve that was
+applied. Both can be turned off per scan with the two boxes under **Scan**, or
+`line=centre` and `smile=0` in the API.
+
+Check the results on a computer:
+
+```sh
+python3 tools/check_calibration.py calibration.json --reg CAL_REG.json --jpg CAL_REG.jpg
+python3 tools/check_calibration.py calibration.json --smile
+```
+
+The first writes `CAL_REG_check.png`, the webcam frame with the HQ camera frame laid over it
+in a checkerboard. Edges should run straight across the squares. The second lists the
+measured shift of each row block against the fit, and plots it if matplotlib is installed.
+
+The calibration maths (`main/calib_math.c`) is plain C, and `make -C test` runs it on
+synthetic images: registrations at several rotations, scales and a mirror, a blank scene
+that must be refused, smile on spectra with and without absorption lines, and the slit.
+
 ## Using it
 
 Browse to the address printed on the serial console (or join the `hsi-scanner` access
@@ -152,7 +205,11 @@ HTTP API: `GET /api/status`, `GET /api/capture?exposure=66666&gain=1.0&pattern=0
 `GET /api/motor/status`, `POST /api/motor/calibrate`, `POST /api/motor/move?angle=-45`,
 `POST /api/motor/sleep`, `GET /api/webcam/status`, `GET /api/webcam/test`,
 `POST /api/scan/start?angle=90&exposure=66666&comment=...`, `GET /api/scan/status`,
-`POST /api/scan/cancel`, `GET /api/calibration`, `POST /api/calibration/offset?col=..&row=..`, and the viewfinder stream at `http://<scanner>:81/webcam`.
+`POST /api/scan/cancel`, `GET /api/calibration`, `POST /api/calibration/offset?col=..&row=..`,
+`POST /api/calibrate/start?step=registration|slit|smile&exposure=0`, `GET /api/calibrate/status`,
+`POST /api/calibrate/slit?x=1014&dxdy=0`, `POST /api/calibrate/clear?what=registration|slit|smile`,
+and the viewfinder stream at `http://<scanner>:81/webcam`. `scan/start` also takes `line=centre`
+and `smile=0` to skip the calibration.
 
 ## Reading frames on a computer
 
@@ -176,6 +233,9 @@ python3 tools/read_raw.py IMG_00001.json --window 466 198 738 786   # Pi calibra
    video, and Test line grab returns 480 pixels in well under 50 ms.
 6. Scan: run a 5 degree scan first (about 45 frames), check `last_step_ms` on the page
    (expect about 150 to 250 ms at 66 ms exposure), then open it with `read_scan.py`.
+7. Calibration: take the registration snapshot and check the green slit line sits where the
+   HQ camera looks (hold a small bright object on it). Then the smile shot in daylight, and
+   compare a scan's spectra across rows with and without **Correct smile**.
 
 ## Layout
 
@@ -187,6 +247,9 @@ python3 tools/read_raw.py IMG_00001.json --window 466 198 738 786   # Pi calibra
 | `components/imx477/imx477_regs.h` | Sensor register tables, generated by `tools/gen_imx477_regs.py` |
 | `tools/read_raw.py` | Unpacks captured frames into numpy arrays and PNG previews |
 | `tools/read_scan.py` | Reads scan files, makes the RGB preview, converts to the Pi pickle format |
+| `main/calib_math.c` | Registration, slit and smile maths (no ESP-IDF calls; tested on a computer by `test/`) |
+| `main/cal_steps.c` | The calibration shots: capture, auto exposure, results into `calibration.json` |
+| `tools/check_calibration.py` | Checks the registration and smile on a computer |
 | `tools/convert_calibration.py` | Converts the Pi calibration pickle to `calibration.json` for the SD card |
 | `tools/gen_imx477_regs.py` | Regenerates the register tables from the Raspberry Pi Linux driver |
 

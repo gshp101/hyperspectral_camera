@@ -8,9 +8,13 @@
 //   "HSISCAN1"  uint32 json_len  header JSON
 //   per step:   "FRAM" uint32 index  float32 angle_deg  uint32 time_ms  uint32 exposure_us
 //               uint16 win_w  uint16 win_h  uint16 line_pixels  uint16 reserved
-//               uint8 line[line_pixels*3]  (RGB888, top to bottom)
+//               uint8 line[line_pixels*3]  (RGB888, see "line" in the header)
 //               uint16 window[win_h*win_w] (12-bit raw values, row major)
 //   "HSIEND01"  uint32 json_len  footer JSON
+// Header "line": "registered" = one webcam pixel per window row, the pixel that sees the same
+// point as that row (needs the registration calibration); "centre_column" = the webcam's centre
+// column, top to bottom, as on the Pi. Header "smile": the shift taken out of each row when
+// "applied" is true (window values are then resampled along the row, colour by colour).
 // Overview webcam frames (start, centre, end) are saved as SCAN_nnnnn_ovN.jpg.
 #pragma once
 
@@ -23,6 +27,8 @@ typedef struct {
     uint32_t exposure_us;
     float analog_gain;
     uint16_t win_x0, win_y0, win_x1, win_y1;   // raw window, even numbers; all 0 = full frame
+    bool use_registration;    // registered webcam line when the calibration has one
+    bool use_smile;           // take the smile out of each frame when the calibration has it
     char comment[96];
 } scan_params_t;
 

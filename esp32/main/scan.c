@@ -13,6 +13,8 @@
 #include "webcam.h"
 #include "calibration.h"
 #include "storage.h"
+#include "raw12.h"
+#include "cal_steps.h"
 #include "scan.h"
 
 static const char *TAG = "scan";
@@ -53,17 +55,79 @@ static void set_error(const char *msg)
     strlcpy(s_status.error, msg, sizeof(s_status.error));
 }
 
-// Unpacks the window from a packed CSI-2 RAW12 frame (2 pixels in 3 bytes) into uint16.
+// Unpacks the window from a packed CSI-2 RAW12 frame into uint16.
 static void unpack_window(const uint8_t *packed, uint16_t frame_w, uint16_t x0, uint16_t y0,
                           uint16_t w, uint16_t h, uint16_t *out)
 {
-    size_t stride = (size_t)frame_w * 3 / 2;
     for (uint16_t y = 0; y < h; y++) {
-        const uint8_t *p = packed + (size_t)(y0 + y) * stride + (size_t)x0 * 3 / 2;
+        raw12_unpack_row(packed, frame_w, y0 + y, x0, w, out + (size_t)y * w);
+    }
+}
+
+// Smile correction, worked out once per scan. Row r of the window is resampled as
+// out[x] = (1 - f) * raw[x + 2n] + f * raw[x + 2n + 2], where shift(y) = 2 * (n + f): moving by
+// whole Bayer cells keeps each pixel on its own colour.
+typedef struct {
+    int16_t *n;
+    float *f;
+    int xa, len;          // unpacked strip: columns xa .. xa + len - 1 (even)
+    uint16_t *row;
+} smile_plan_t;
+
+static bool smile_plan(smile_plan_t *sp, const cm_smile_t *fit, uint16_t frame_w, uint16_t x0, uint16_t y0,
+                       uint16_t ww, uint16_t wh)
+{
+    sp->n = malloc(wh * sizeof(int16_t));
+    sp->f = malloc(wh * sizeof(float));
+    if (!sp->n || !sp->f) {
+        return false;
+    }
+    int maxn = 0;
+    for (int r = 0; r < wh; r++) {
+        double half = cm_smile_shift(fit, y0 + r) / 2;
+        int n = (int)floor(half);
+        sp->n[r] = n;
+        sp->f[r] = (float)(half - n);
+        maxn = abs(n) > maxn ? abs(n) : maxn;
+    }
+    int margin = 2 * maxn + 4;
+    int xa = (int)x0 - margin, xb = (int)x0 + ww + margin;
+    sp->xa = xa < 0 ? 0 : xa;
+    sp->len = (xb > frame_w ? frame_w : xb) - sp->xa;
+    sp->row = malloc(sp->len * sizeof(uint16_t));
+    return sp->row != NULL;
+}
+
+static void smile_free(smile_plan_t *sp)
+{
+    free(sp->n);
+    free(sp->f);
+    free(sp->row);
+}
+
+static void unpack_window_smile(const smile_plan_t *sp, const uint8_t *packed, uint16_t frame_w, uint16_t x0,
+                                uint16_t y0, uint16_t w, uint16_t h, uint16_t *out)
+{
+    const int len = sp->len;
+    for (uint16_t y = 0; y < h; y++) {
+        raw12_unpack_row(packed, frame_w, y0 + y, sp->xa, len, sp->row);
         uint16_t *o = out + (size_t)y * w;
-        for (uint16_t x = 0; x < w; x += 2, p += 3) {
-            o[x] = (uint16_t)(p[0] << 4) | (p[2] & 0x0f);
-            o[x + 1] = (uint16_t)(p[1] << 4) | (p[2] >> 4);
+        int base = x0 - sp->xa + 2 * sp->n[y];
+        float f = sp->f[y];
+        for (int x = 0; x < w; x++) {
+            int i = base + x, j = i + 2;
+            // Off the strip: clamp to the nearest pixel of the same colour.
+            if (i < 0) {
+                i &= 1;
+            } else if (i >= len) {
+                i = len - 2 + (i & 1);
+            }
+            if (j < 0) {
+                j &= 1;
+            } else if (j >= len) {
+                j = len - 2 + (j & 1);
+            }
+            o[x] = (uint16_t)((1.0f - f) * sp->row[i] + f * sp->row[j] + 0.5f);
         }
     }
 }
@@ -94,6 +158,10 @@ static void scan_task(void *arg)
     FILE *f = NULL;
     uint16_t *window = NULL;
     uint8_t *line = NULL, *jpeg = NULL;
+    float *pts = NULL;          // registered line: webcam col[wh] then row[wh]
+    smile_plan_t sp = {0};
+    bool use_reg = false, use_smile = false;
+    char *hdr = NULL;
     char base[16] = "";
     int number = 0, overviews = 0;
     bool ok = false;
@@ -106,6 +174,10 @@ static void scan_task(void *arg)
     }
     if (!webcam_connected()) {
         set_error("no webcam connected");
+        goto end;
+    }
+    if (calsteps_busy()) {
+        set_error("a calibration shot is running");
         goto end;
     }
     if (!stepper_is_calibrated()) {
@@ -161,6 +233,31 @@ static void scan_task(void *arg)
     float wc_fps = 0;
     uint32_t wc_frames = 0;
     webcam_get_info(&wc_w, &wc_h, &wc_fps, &wc_frames);
+
+    // Calibration for this scan: the webcam pixel for each window row, and the smile.
+    const calibration_t *calib = calibration_get();
+    const cal_registration_t *reg = &calib->reg;
+    if (p->use_registration && reg->valid) {
+        if (reg->webcam_w != wc_w || reg->webcam_h != wc_h) {
+            ESP_LOGW(TAG, "registration was made at %ux%u, webcam is %ux%u: using the centre column",
+                     reg->webcam_w, reg->webcam_h, wc_w, wc_h);
+        } else if ((pts = malloc((size_t)wh * 2 * sizeof(float))) != NULL) {
+            for (int r = 0; r < wh; r++) {
+                double c, rr;
+                calibration_webcam_point(y0 + r, &c, &rr);
+                pts[r] = (float)c;
+                pts[wh + r] = (float)rr;
+            }
+            use_reg = true;
+        }
+    }
+    if (p->use_smile && calib->smile.valid) {
+        if (!smile_plan(&sp, &calib->smile.fit, fr.width, x0, y0, ww, wh)) {
+            set_error("out of memory");
+            goto end;
+        }
+        use_smile = true;
+    }
     stepper_set_fine(true);
     char comment[sizeof(p->comment)];
     size_t ci = 0;
@@ -178,14 +275,43 @@ static void scan_task(void *arg)
         cal[k++] = (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20) ? ' ' : *c;
     }
     cal[k] = 0;
-    char hdr[768];
-    int hl = snprintf(hdr, sizeof(hdr),
-                      "{\"hsiscan\":\"esp32-1\",\"angle\":%.3f,\"exposure_us\":%lu,\"analog_gain\":%.3f,"
+    const size_t hdr_size = 2048;
+    hdr = malloc(hdr_size);
+    if (!hdr) {
+        set_error("out of memory");
+        goto end;
+    }
+    int hl = snprintf(hdr, hdr_size,
+                      "{\"hsiscan\":\"esp32-2\",\"angle\":%.3f,\"exposure_us\":%lu,\"analog_gain\":%.3f,"
                       "\"sensor\":\"imx477\",\"raw_width\":%u,\"raw_height\":%u,\"bayer\":\"%s\","
                       "\"window\":{\"ul\":[%u,%u],\"lr\":[%u,%u]},\"webcam\":[%u,%u],"
-                      "\"deg_per_step\":%.5f,\"time\":\"%s\",\"calibration\":\"%s\",\"comment\":\"%s\"}",
+                      "\"deg_per_step\":%.5f,\"time\":\"%s\",\"calibration\":\"%s\",\"comment\":\"%s\"",
                       p->angle_deg, (unsigned long)fr.exposure_us, p->analog_gain, fr.width, fr.height, fr.bayer,
                       x0, y0, x1, y1, wc_w, wc_h, stepper_deg_per_step(), ts, cal, comment);
+    if (use_reg) {
+        hl += snprintf(hdr + hl, hdr_size - hl,
+                       ",\"line\":\"registered\",\"registration\":{\"time\":\"%s\",\"ncc\":%.3f,"
+                       "\"slit\":{\"x\":%.2f,\"cy\":%.1f,\"dxdy\":%.5f,\"measured\":%s},"
+                       "\"first_row\":[%.2f,%.2f],\"last_row\":[%.2f,%.2f]}",
+                       reg->time, reg->ncc, calib->slit.x, calib->slit.cy, calib->slit.dxdy,
+                       calib->slit.measured ? "true" : "false", pts[0], pts[wh], pts[wh - 1], pts[2 * wh - 1]);
+    } else {
+        hl += snprintf(hdr + hl, hdr_size - hl, ",\"line\":\"centre_column\"");
+    }
+    if (use_smile) {
+        const cal_smile_t *sm = &calib->smile;
+        hl += snprintf(hdr + hl, hdr_size - hl,
+                       ",\"smile\":{\"applied\":true,\"time\":\"%s\",\"degree\":%d,\"yc\":%.2f,\"ys\":%.2f,"
+                       "\"y_ref\":%.2f,\"coeffs\":[",
+                       sm->time, sm->fit.degree, sm->fit.yc, sm->fit.ys, sm->fit.y_ref);
+        for (int k = 0; k <= sm->fit.degree; k++) {
+            hl += snprintf(hdr + hl, hdr_size - hl, "%s%.6g", k ? "," : "", sm->fit.c[k]);
+        }
+        hl += snprintf(hdr + hl, hdr_size - hl, "]}");
+    } else {
+        hl += snprintf(hdr + hl, hdr_size - hl, ",\"smile\":{\"applied\":false}");
+    }
+    hl += snprintf(hdr + hl, hdr_size - hl, "}");
     uint32_t hl32 = hl;
     if (!write_all(f, "HSISCAN1", 8) || !write_all(f, &hl32, 4) || !write_all(f, hdr, hl)) {
         set_error("SD card write failed");
@@ -210,7 +336,14 @@ static void scan_task(void *arg)
         }
         int64_t t0 = esp_timer_get_time();
         uint16_t pixels = 0;
-        if (webcam_grab_center_column(line, LINE_MAX_PIXELS * 3, &pixels, 1000) != ESP_OK) {
+        esp_err_t werr;
+        if (use_reg) {
+            werr = webcam_grab_points(pts, pts + wh, wh, line, LINE_MAX_PIXELS * 3, 1000);
+            pixels = wh;
+        } else {
+            werr = webcam_grab_center_column(line, LINE_MAX_PIXELS * 3, &pixels, 1000);
+        }
+        if (werr != ESP_OK) {
             set_error("webcam frame missing");
             break;
         }
@@ -220,7 +353,11 @@ static void scan_task(void *arg)
         }
         float angle = stepper_angle();
         uint32_t t_ms = (uint32_t)((esp_timer_get_time() - t_scan) / 1000);
-        unpack_window(fr.data, fr.width, x0, y0, ww, wh, window);
+        if (use_smile) {
+            unpack_window_smile(&sp, fr.data, fr.width, x0, y0, ww, wh, window);
+        } else {
+            unpack_window(fr.data, fr.width, x0, y0, ww, wh, window);
+        }
         if (n == 0) {
             save_overview(base, overviews++, jpeg);
         }
@@ -278,6 +415,9 @@ end:
     free(window);
     free(line);
     free(jpeg);
+    free(pts);
+    free(hdr);
+    smile_free(&sp);
     s_status.elapsed_ms = (uint32_t)((esp_timer_get_time() - t_start) / 1000);
     if (s_status.state != SCAN_CANCELLED) {
         s_status.state = ok ? SCAN_DONE : SCAN_FAILED;

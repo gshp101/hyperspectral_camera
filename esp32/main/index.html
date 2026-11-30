@@ -9,7 +9,7 @@
   fieldset { margin-bottom: 16px; }
   label { display: inline-block; min-width: 110px; }
   input, select { margin: 4px 0; }
-  #status, #result, #motor, #scan { white-space: pre-wrap; font-family: monospace; background: #f3f3f3; padding: 8px; }
+  #status, #result, #motor, #scan, #calStatus { white-space: pre-wrap; font-family: monospace; background: #f3f3f3; padding: 8px; }
   td { padding: 2px 8px; }
 </style>
 </head>
@@ -24,7 +24,11 @@
     <div id="bandTop" style="position:absolute; left:0; right:0; border-top:2px solid red"></div>
     <div id="bandBottom" style="position:absolute; left:0; right:0; border-top:2px solid red"></div>
     <div id="target" style="position:absolute; display:none; border:2px solid red; border-radius:50%; box-sizing:border-box"></div>
+    <svg id="slitLine" style="position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; display:none">
+      <polyline fill="none" stroke="lime" stroke-width="2"></polyline>
+    </svg>
   </div>
+  <div id="slitNote" style="font-size:small"></div>
   <div><button id="webcamTest">Test line grab</button> <span id="webcamInfo"></span></div>
   <div><button id="setOffset">Set target offset</button> <span id="calInfo"></span></div>
 </fieldset>
@@ -34,9 +38,34 @@
   <label for="scanAngle">Sweep (°)</label> <input id="scanAngle" type="number" value="90" min="1" max="90"><br>
   <label for="scanExposure">Exposure (µs)</label> <input id="scanExposure" type="number" value="66666" min="100" max="1000000"><br>
   <label for="scanComment">Comment</label> <input id="scanComment" type="text" size="40"><br>
+  <label><input id="scanRegistered" type="checkbox" checked> Registered webcam line</label>
+  <label><input id="scanSmile" type="checkbox" checked> Correct smile</label><br>
   <button id="scanStart">Start scan</button> <button id="scanCancel">Cancel</button>
   <progress id="scanProgress" value="0" max="1" style="width:100%"></progress>
   <div id="scan">idle</div>
+</fieldset>
+
+<fieldset>
+  <legend>Calibration</legend>
+  <p><b>1. Registration.</b> Take the slit and the grating out. Point the scanner at a flat, well lit,
+  detailed scene (a poster or a newspaper works) at your usual scanning distance. Both cameras take
+  a snapshot and the scanner works out which webcam pixel sees each row of the slit.</p>
+  <button id="calReg">Take registration snapshot</button>
+  <p><b>2. Slit position</b> (optional). With the grating still out, put the slit back and light it
+  evenly. Without this the slit is taken to be at the centre of the HQ camera frame.</p>
+  <button id="calSlit">Find slit</button>
+  or set it by hand: column <input id="slitX" type="number" step="0.1" min="0" max="2027" style="width:6em">
+  <button id="slitSet">Set</button>
+  <p><b>3. Smile.</b> Slit and grating in. Point at a broadband source that fills the slit: daylight
+  (a white card in sun, or the sky) is best, because its absorption lines give sharp features.
+  A halogen lamp also works. One shot measures how far the spectrum shifts on each row.</p>
+  <button id="calSmile">Take smile shot</button><br>
+  <label for="calExposure">Exposure (µs)</label> <input id="calExposure" type="number" value="0" min="0" max="1000000">
+  (0 = automatic)<br>
+  Clear: <button class="calClear" data-what="registration">registration</button>
+  <button class="calClear" data-what="slit">slit</button>
+  <button class="calClear" data-what="smile">smile</button>
+  <div id="calStatus">idle</div>
 </fieldset>
 
 <fieldset>
@@ -151,8 +180,22 @@ function placeBand() {
   } else {
     t.style.display = 'none';
   }
+  const svg = document.getElementById('slitLine');
+  if (cal && cal.slit_line) {
+    svg.setAttribute('viewBox', `0 0 ${img.naturalWidth} ${img.naturalHeight}`);
+    svg.setAttribute('preserveAspectRatio', 'none');
+    svg.firstElementChild.setAttribute('points', cal.slit_line.map(p => p.join(',')).join(' '));
+    svg.style.display = 'block';
+  } else {
+    svg.style.display = 'none';
+  }
 }
 function showCal() {
+  document.getElementById('slitNote').textContent = cal.registration
+    ? `Green line: where the slit falls (registered ${cal.registration.time}, match ${cal.registration.ncc}).`
+    : 'No registration yet: scans use the centre column of the webcam.';
+  if (document.activeElement !== document.getElementById('slitX'))
+    document.getElementById('slitX').value = cal.slit.x.toFixed(1);
   document.getElementById('calInfo').textContent = cal.loaded
     ? `calibration ${cal.source}, offset ${cal.webcam_offset.join(', ')}`
     : 'no calibration.json on the SD card (using built-in window and band)';
@@ -202,6 +245,42 @@ document.getElementById('webcamTest').onclick = async () => {
   document.getElementById('webcamInfo').textContent = JSON.stringify(await r.json());
 };
 startViewfinder();
+let lastCalState = '';
+async function refreshCalSteps() {
+  try {
+    const r = await fetch('/api/calibrate/status');
+    const st = await r.json();
+    const smile = cal && cal.smile ? `\nsmile: up to ${cal.smile.max_abs_px} px (${cal.smile.time})` : '';
+    document.getElementById('calStatus').textContent =
+      `${st.step}: ${st.state}` + (st.exposure_us ? `, exposure ${st.exposure_us} µs` : '') +
+      (st.message ? `\n${st.message}` : '') + smile;
+    if (st.state !== lastCalState && ['done', 'failed'].includes(st.state)) { loadCalibration(); refreshFiles(); }
+    lastCalState = st.state;
+  } catch (e) { document.getElementById('calStatus').textContent = 'unreachable'; }
+}
+async function calStart(step) {
+  const q = new URLSearchParams({step, exposure: document.getElementById('calExposure').value});
+  const r = await fetch('/api/calibrate/start?' + q, {method: 'POST'});
+  if (!r.ok) alert((await r.json()).error);
+  refreshCalSteps();
+}
+async function calPost(url) {
+  const r = await fetch(url, {method: 'POST'});
+  const j = await r.json();
+  if (!r.ok) { alert(j.error); return; }
+  cal = j;
+  showCal();
+  placeBand();
+}
+document.getElementById('calReg').onclick = () => calStart('registration');
+document.getElementById('calSlit').onclick = () => calStart('slit');
+document.getElementById('calSmile').onclick = () => calStart('smile');
+document.getElementById('slitSet').onclick = () =>
+  calPost('/api/calibrate/slit?x=' + encodeURIComponent(document.getElementById('slitX').value));
+for (const b of document.querySelectorAll('.calClear'))
+  b.onclick = () => calPost('/api/calibrate/clear?what=' + b.dataset.what);
+setInterval(refreshCalSteps, 1000);
+refreshCalSteps();
 let lastScanState = '';
 async function refreshScan() {
   try {
@@ -220,6 +299,8 @@ document.getElementById('scanStart').onclick = async () => {
     angle: document.getElementById('scanAngle').value,
     exposure: document.getElementById('scanExposure').value,
     comment: document.getElementById('scanComment').value,
+    line: document.getElementById('scanRegistered').checked ? 'registered' : 'centre',
+    smile: document.getElementById('scanSmile').checked ? 1 : 0,
   });
   const r = await fetch('/api/scan/start?' + q, {method: 'POST'});
   if (!r.ok) alert((await r.json()).error);

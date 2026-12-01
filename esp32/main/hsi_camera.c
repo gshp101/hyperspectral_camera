@@ -1,5 +1,6 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_check.h"
@@ -7,11 +8,14 @@
 #include "esp_cache.h"
 #include "esp_heap_caps.h"
 #include "esp_ldo_regulator.h"
+#include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/isp.h"
 #include "esp_cam_ctlr.h"
 #include "esp_cam_ctlr_csi.h"
 #include "sdkconfig.h"
+#include "imx477.h"
+#include "ov9281.h"
 #include "hsi_camera.h"
 
 static const char *TAG = "hsi_camera";
@@ -22,9 +26,12 @@ static const char *TAG = "hsi_camera";
 
 static struct {
     bool ready;
+    hsi_sensor_t sensor;
     uint16_t chip_id;
-    imx477_handle_t sensor;
-    imx477_mode_info_t mode;
+    imx477_handle_t imx;
+    ov9281_handle_t ov;
+    uint16_t width, height;
+    uint8_t bits;
     esp_cam_ctlr_handle_t csi;
     isp_proc_handle_t isp;
     uint8_t *buf;
@@ -44,6 +51,176 @@ static bool IRAM_ATTR on_trans_finished(esp_cam_ctlr_handle_t handle, esp_cam_ct
     s.done_time = esp_timer_get_time();
     xSemaphoreGiveFromISR(s.done, &woken);
     return woken == pdTRUE;
+}
+
+const char *hsi_sensor_name(hsi_sensor_t sensor)
+{
+    return sensor == HSI_SENSOR_IMX477 ? "imx477" : sensor == HSI_SENSOR_OV9281 ? "ov9281" : "none";
+}
+
+hsi_sensor_t hsi_sensor_from_name(const char *name)
+{
+    if (name && strcmp(name, "imx477") == 0) {
+        return HSI_SENSOR_IMX477;
+    }
+    if (name && strcmp(name, "ov9281") == 0) {
+        return HSI_SENSOR_OV9281;
+    }
+    return HSI_SENSOR_NONE;
+}
+
+// The sensor to assume while none has been found.
+static hsi_sensor_t expected_sensor(void)
+{
+#if CONFIG_HSI_CAM_SENSOR_OV9281
+    return HSI_SENSOR_OV9281;
+#else
+    return HSI_SENSOR_IMX477;
+#endif
+}
+
+void hsi_sensor_frame_size(hsi_sensor_t sensor, uint16_t *width, uint16_t *height)
+{
+    if (sensor == HSI_SENSOR_NONE) {
+        sensor = expected_sensor();
+    }
+    if (sensor == HSI_SENSOR_OV9281) {
+        *width = OV9281_WIDTH;
+        *height = OV9281_HEIGHT;
+    } else {
+        imx477_mode_info_t mi;
+        imx477_get_mode_info(IMX477_MODE_2028x1080, &mi);
+        *width = mi.width;
+        *height = mi.height;
+    }
+}
+
+float hsi_sensor_pixel_um(hsi_sensor_t sensor)
+{
+    if (sensor == HSI_SENSOR_NONE) {
+        sensor = expected_sensor();
+    }
+    return sensor == HSI_SENSOR_OV9281 ? OV9281_PIXEL_UM : 3.1f;   // IMX477: 1.55 um, binned 2x2
+}
+
+uint16_t hsi_camera_width(void)
+{
+    uint16_t w, h;
+    hsi_sensor_frame_size(s.sensor, &w, &h);
+    return w;
+}
+
+uint16_t hsi_camera_height(void)
+{
+    uint16_t w, h;
+    hsi_sensor_frame_size(s.sensor, &w, &h);
+    return h;
+}
+
+hsi_sensor_t hsi_camera_sensor(void)
+{
+    return s.sensor;
+}
+
+hsi_sensor_t hsi_camera_sensor_assumed(void)
+{
+    return s.sensor == HSI_SENSOR_NONE ? expected_sensor() : s.sensor;
+}
+
+const char *hsi_camera_sensor_name(void)
+{
+    return hsi_sensor_name(s.sensor);
+}
+
+bool hsi_camera_mono(void)
+{
+    return hsi_camera_sensor_assumed() == HSI_SENSOR_OV9281;
+}
+
+int hsi_camera_cfa(void)
+{
+    return hsi_camera_mono() ? 1 : 2;
+}
+
+const char *hsi_frame_ext(const hsi_frame_t *fr)
+{
+    return fr->bits == 10 ? "r10" : "r12";
+}
+
+const char *hsi_frame_format(const hsi_frame_t *fr)
+{
+    return fr->bits == 10 ? "csi2_raw10_packed" : "csi2_raw12_packed";
+}
+
+// Finds the sensor on the camera connector. With the menuconfig choice "detect", the IMX477's
+// address is tried first, then the OV9281's two addresses.
+static esp_err_t open_sensor(i2c_master_bus_handle_t bus)
+{
+    bool try_imx = true, try_ov = true;
+#if CONFIG_HSI_CAM_SENSOR_IMX477
+    try_ov = false;
+#elif CONFIG_HSI_CAM_SENSOR_OV9281
+    try_imx = false;
+#endif
+    // Power the connector first so the probes can see the sensor (each driver then cycles it).
+#if CONFIG_HSI_CAM_ENABLE_GPIO >= 0
+    gpio_config_t io = {.pin_bit_mask = 1ULL << CONFIG_HSI_CAM_ENABLE_GPIO, .mode = GPIO_MODE_OUTPUT};
+    gpio_config(&io);
+    gpio_set_level(CONFIG_HSI_CAM_ENABLE_GPIO, 1);
+    vTaskDelay(pdMS_TO_TICKS(30));
+#endif
+    bool detect = try_imx && try_ov;
+    if (try_imx && (!detect || i2c_master_probe(bus, IMX477_I2C_ADDR, 50) == ESP_OK)) {
+        imx477_config_t cfg = {.bus = bus, .scl_speed_hz = 400000, .enable_gpio = CONFIG_HSI_CAM_ENABLE_GPIO};
+        if (imx477_new(&cfg, &s.imx) == ESP_OK) {
+            s.sensor = HSI_SENSOR_IMX477;
+            imx477_read_chip_id(s.imx, &s.chip_id);
+            return ESP_OK;
+        }
+    }
+    if (try_ov) {
+        const uint16_t addrs[2] = {CONFIG_HSI_OV9281_I2C_ADDR,
+                                   CONFIG_HSI_OV9281_I2C_ADDR == OV9281_I2C_ADDR ? OV9281_I2C_ADDR_ALT : OV9281_I2C_ADDR};
+        for (int i = 0; i < 2; i++) {
+            if (detect && i2c_master_probe(bus, addrs[i], 50) != ESP_OK) {
+                continue;
+            }
+            ov9281_config_t cfg = {.bus = bus, .scl_speed_hz = 400000, .enable_gpio = CONFIG_HSI_CAM_ENABLE_GPIO,
+                                   .i2c_addr = addrs[i]};
+            if (ov9281_new(&cfg, &s.ov) == ESP_OK) {
+                s.sensor = HSI_SENSOR_OV9281;
+                ov9281_read_chip_id(s.ov, &s.chip_id);
+                return ESP_OK;
+            }
+        }
+    }
+    ESP_LOGE(TAG, "no %s found on the camera I2C bus (SDA %d, SCL %d)",
+             detect ? "IMX477 or OV9281" : try_imx ? "IMX477" : "OV9281", CONFIG_HSI_CAM_I2C_SDA, CONFIG_HSI_CAM_I2C_SCL);
+    return ESP_ERR_NOT_FOUND;
+}
+
+static esp_err_t sensor_set_exposure(uint32_t us, uint32_t *applied)
+{
+    return s.sensor == HSI_SENSOR_OV9281 ? ov9281_set_exposure_us(s.ov, us, applied)
+                                         : imx477_set_exposure_us(s.imx, us, applied);
+}
+
+static esp_err_t sensor_set_gain(float gain)
+{
+    return s.sensor == HSI_SENSOR_OV9281 ? ov9281_set_analog_gain(s.ov, gain) : imx477_set_analog_gain(s.imx, gain);
+}
+
+static esp_err_t sensor_set_pattern(hsi_test_pattern_t p)
+{
+    if (s.sensor == HSI_SENSOR_OV9281) {
+        return ov9281_set_test_pattern(s.ov, p == HSI_TEST_PATTERN_OFF ? OV9281_TEST_PATTERN_OFF : OV9281_TEST_PATTERN_BARS);
+    }
+    return imx477_set_test_pattern(s.imx, (imx477_test_pattern_t)p);
+}
+
+static const char *sensor_bayer(void)
+{
+    return s.sensor == HSI_SENSOR_OV9281 ? "mono" : imx477_bayer_order(s.imx);
 }
 
 esp_err_t hsi_camera_init(void)
@@ -66,29 +243,46 @@ esp_err_t hsi_camera_init(void)
         .flags.enable_internal_pullup = true,
     };
     ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_cfg, &bus), TAG, "camera I2C bus");
+    ESP_RETURN_ON_ERROR(open_sensor(bus), TAG, "camera not found; check cable, power enable and I2C pins");
 
-    imx477_config_t sensor_cfg = {
-        .bus = bus,
-        .scl_speed_hz = 400000,
-        .enable_gpio = CONFIG_HSI_CAM_ENABLE_GPIO,
-    };
-    ESP_RETURN_ON_ERROR(imx477_new(&sensor_cfg, &s.sensor), TAG, "IMX477 not found; check cable, power enable and I2C pins");
-    imx477_read_chip_id(s.sensor, &s.chip_id);
-
-    // Same mode and orientation as the Pi scanner (2028x1080, rotated 180 degrees),
-    // so the calibration window from the Pi still applies.
-    ESP_RETURN_ON_ERROR(imx477_set_mode(s.sensor, IMX477_MODE_2028x1080), TAG, "mode");
-    imx477_get_mode_info(IMX477_MODE_2028x1080, &s.mode);
-    ESP_RETURN_ON_ERROR(imx477_set_orientation(s.sensor, CONFIG_HSI_CAM_ROTATE_180, CONFIG_HSI_CAM_ROTATE_180), TAG, "flip");
+    int lanes, lane_mbps;
+    cam_ctlr_color_t csi_color;
+    isp_color_t isp_color;
+    if (s.sensor == HSI_SENSOR_OV9281) {
+        // Full 1280x800 RAW10, rotated like the HQ camera so the optics need no change.
+        ESP_RETURN_ON_ERROR(ov9281_set_orientation(s.ov, CONFIG_HSI_CAM_ROTATE_180, CONFIG_HSI_CAM_ROTATE_180), TAG, "flip");
+        ESP_RETURN_ON_ERROR(ov9281_init_mode(s.ov), TAG, "mode");
+        s.width = OV9281_WIDTH;
+        s.height = OV9281_HEIGHT;
+        s.bits = 10;
+        lanes = OV9281_DATA_LANES;
+        lane_mbps = OV9281_LANE_MBPS;
+        csi_color = CAM_CTLR_COLOR_RAW10;
+        isp_color = ISP_COLOR_RAW10;
+    } else {
+        // Same mode and orientation as the Pi scanner (2028x1080, rotated 180 degrees),
+        // so the calibration window from the Pi still applies.
+        imx477_mode_info_t mi;
+        ESP_RETURN_ON_ERROR(imx477_set_mode(s.imx, IMX477_MODE_2028x1080), TAG, "mode");
+        imx477_get_mode_info(IMX477_MODE_2028x1080, &mi);
+        ESP_RETURN_ON_ERROR(imx477_set_orientation(s.imx, CONFIG_HSI_CAM_ROTATE_180, CONFIG_HSI_CAM_ROTATE_180), TAG, "flip");
+        s.width = mi.width;
+        s.height = mi.height;
+        s.bits = IMX477_BITS_PER_PIXEL;
+        lanes = IMX477_DATA_LANES;
+        lane_mbps = IMX477_LANE_MBPS;
+        csi_color = CAM_CTLR_COLOR_RAW12;
+        isp_color = ISP_COLOR_RAW12;
+    }
 
     esp_cam_ctlr_csi_config_t csi_cfg = {
         .ctlr_id = 0,
-        .h_res = s.mode.width,
-        .v_res = s.mode.height,
-        .data_lane_num = IMX477_DATA_LANES,
-        .lane_bit_rate_mbps = IMX477_LANE_MBPS,
-        .input_data_color_type = CAM_CTLR_COLOR_RAW12,
-        .output_data_color_type = CAM_CTLR_COLOR_RAW12,
+        .h_res = s.width,
+        .v_res = s.height,
+        .data_lane_num = lanes,
+        .lane_bit_rate_mbps = lane_mbps,
+        .input_data_color_type = csi_color,
+        .output_data_color_type = csi_color,
         .queue_items = 1,
         .byte_swap_en = false,
         .bk_buffer_dis = false,   // frames we don't ask for go to the driver's backup buffer
@@ -99,12 +293,12 @@ esp_err_t hsi_camera_init(void)
     esp_isp_processor_cfg_t isp_cfg = {
         .clk_hz = 80 * 1000 * 1000,
         .input_data_source = ISP_INPUT_DATA_SOURCE_CSI,
-        .input_data_color_type = ISP_COLOR_RAW12,
-        .output_data_color_type = ISP_COLOR_RAW12,
+        .input_data_color_type = isp_color,
+        .output_data_color_type = isp_color,
         .has_line_start_packet = false,
         .has_line_end_packet = false,
-        .h_res = s.mode.width,
-        .v_res = s.mode.height,
+        .h_res = s.width,
+        .v_res = s.height,
         .flags.bypass_isp = true,
     };
     ESP_RETURN_ON_ERROR(esp_isp_new_processor(&isp_cfg, &s.isp), TAG, "ISP");
@@ -123,17 +317,18 @@ esp_err_t hsi_camera_init(void)
     s.buf = esp_cam_ctlr_alloc_buffer(s.csi, s.buf_len, MALLOC_CAP_SPIRAM);
     ESP_RETURN_ON_FALSE(s.buf, ESP_ERR_NO_MEM, TAG, "no PSRAM for %u byte frame", (unsigned)s.buf_len);
 
-    s.current = (hsi_capture_params_t){.exposure_us = 66666, .analog_gain = 1.0f, .pattern = IMX477_TEST_PATTERN_OFF};
-    imx477_set_exposure_us(s.sensor, s.current.exposure_us, &s.applied_exposure_us);
-    imx477_set_analog_gain(s.sensor, s.current.analog_gain);
-    imx477_set_test_pattern(s.sensor, s.current.pattern);
+    s.current = (hsi_capture_params_t){.exposure_us = 66666, .analog_gain = 1.0f, .pattern = HSI_TEST_PATTERN_OFF};
+    sensor_set_exposure(s.current.exposure_us, &s.applied_exposure_us);
+    sensor_set_gain(s.current.analog_gain);
+    sensor_set_pattern(s.current.pattern);
 
     ESP_RETURN_ON_ERROR(esp_cam_ctlr_start(s.csi), TAG, "CSI start");
-    ESP_RETURN_ON_ERROR(imx477_stream(s.sensor, true), TAG, "stream on");
+    esp_err_t err = s.sensor == HSI_SENSOR_OV9281 ? ov9281_stream(s.ov, true) : imx477_stream(s.imx, true);
+    ESP_RETURN_ON_ERROR(err, TAG, "stream on");
 
     s.ready = true;
-    ESP_LOGI(TAG, "camera ready: %ux%u RAW12, %u byte frames, bayer %s",
-             s.mode.width, s.mode.height, (unsigned)s.buf_len, imx477_bayer_order(s.sensor));
+    ESP_LOGI(TAG, "camera ready: %s %ux%u RAW%u, %u byte frames, %s", hsi_camera_sensor_name(), s.width, s.height,
+             s.bits, (unsigned)s.buf_len, sensor_bayer());
     return ESP_OK;
 }
 
@@ -163,15 +358,15 @@ esp_err_t hsi_camera_capture(const hsi_capture_params_t *params, hsi_frame_t *fr
     ESP_RETURN_ON_FALSE(s.ready, ESP_ERR_INVALID_STATE, TAG, "camera not ready");
     int settle = 0;
     if (params->exposure_us != s.current.exposure_us) {
-        ESP_RETURN_ON_ERROR(imx477_set_exposure_us(s.sensor, params->exposure_us, &s.applied_exposure_us), TAG, "exposure");
+        ESP_RETURN_ON_ERROR(sensor_set_exposure(params->exposure_us, &s.applied_exposure_us), TAG, "exposure");
         settle = SETTLE_FRAMES;
     }
     if (params->analog_gain != s.current.analog_gain) {
-        ESP_RETURN_ON_ERROR(imx477_set_analog_gain(s.sensor, params->analog_gain), TAG, "gain");
+        ESP_RETURN_ON_ERROR(sensor_set_gain(params->analog_gain), TAG, "gain");
         settle = SETTLE_FRAMES;
     }
     if (params->pattern != s.current.pattern) {
-        ESP_RETURN_ON_ERROR(imx477_set_test_pattern(s.sensor, params->pattern), TAG, "pattern");
+        ESP_RETURN_ON_ERROR(sensor_set_pattern(params->pattern), TAG, "pattern");
         settle = SETTLE_FRAMES;
     }
     s.current = *params;
@@ -186,11 +381,14 @@ esp_err_t hsi_camera_capture(const hsi_capture_params_t *params, hsi_frame_t *fr
     *frame = (hsi_frame_t){
         .data = s.buf,
         .len = s.buf_len,
-        .width = s.mode.width,
-        .height = s.mode.height,
+        .width = s.width,
+        .height = s.height,
+        .bits = s.bits,
+        .mono = s.sensor == HSI_SENSOR_OV9281,
         .exposure_us = s.applied_exposure_us,
         .analog_gain = params->analog_gain,
-        .bayer = imx477_bayer_order(s.sensor),
+        .bayer = sensor_bayer(),
+        .sensor = hsi_camera_sensor_name(),
         .capture_time_us = s.done_time,
     };
     return ESP_OK;

@@ -6,9 +6,12 @@
 #include "esp_err.h"
 #include "calib_math.h"
 
-// HQ camera frame size in the scan mode (2028x1080). The slit defaults to the frame centre.
-#define CAL_RAW_W 2028
-#define CAL_RAW_H 1080
+// Raw coordinates are pixels of the hyperspectral camera's frame: 2028x1080 for the HQ camera
+// (IMX477), 1280x800 for the OV9281. Each calibration shot records the sensor it was taken
+// with ("sensor" in its section of calibration.json; sections without one are from the HQ
+// camera). A section from another sensor is ignored, and the window is moved to the same patch
+// of the new sensor (same distance from the frame centre, scaled by pixel size) until it is set
+// again. Load after hsi_camera_init so the sensor is known.
 
 // Registration snapshot (slit and grating out): picam raw pixel -> webcam pixel.
 typedef struct {
@@ -53,6 +56,10 @@ typedef struct {
 
 typedef struct {
     bool loaded;                 // true when calibration.json was read
+    char sensor[8];              // sensor the raw coordinates below are for ("imx477", "ov9281")
+    uint16_t raw_w, raw_h;       // its frame size
+    bool window_mapped;          // window moved over from another sensor's coordinates
+    char ignored[64];            // sections ignored because another sensor took them, e.g. "smile wavelength"
     char source[64];             // pickle the JSON was converted from
     uint16_t win_x0, win_y0, win_x1, win_y1;   // raw window (even numbers)
     int16_t band_top, band_bottom;             // scan band rows on the webcam image
@@ -80,6 +87,8 @@ esp_err_t calibration_save_registration(const cal_registration_t *reg);
 esp_err_t calibration_save_slit(const cal_slit_t *slit);
 esp_err_t calibration_save_smile(const cal_smile_t *smile);
 esp_err_t calibration_save_wavelength(const cal_wavelength_t *wl);
+// Sets the scan window (raw pixels of this sensor's frame; even numbers, x1/y1 exclusive).
+esp_err_t calibration_save_window(int x0, int y0, int x1, int y1);
 // what = "registration", "slit", "smile" or "wavelength". The slit goes back to the frame centre.
 esp_err_t calibration_clear(const char *what);
 

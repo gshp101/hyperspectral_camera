@@ -99,11 +99,13 @@ static esp_err_t status_get(httpd_req_t *req)
     char ts[32];
     time_t now = time(NULL);
     strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", localtime(&now));
-    char body[320];
+    char body[384];
     snprintf(body, sizeof(body),
-             "{\"camera\":%s,\"chip_id\":\"0x%04x\",\"sd\":%s,\"sd_total_mb\":%llu,\"sd_free_mb\":%llu,"
+             "{\"camera\":%s,\"sensor\":\"%s\",\"raw_size\":[%u,%u],\"mono\":%s,\"chip_id\":\"0x%04x\","
+             "\"sd\":%s,\"sd_total_mb\":%llu,\"sd_free_mb\":%llu,"
              "\"wifi\":\"%s\",\"ip\":\"%s\",\"time\":\"%s\",\"uptime_s\":%lld}",
-             hsi_camera_ready() ? "true" : "false", hsi_camera_chip_id(), storage_ready() ? "true" : "false",
+             hsi_camera_ready() ? "true" : "false", hsi_camera_sensor_name(), hsi_camera_width(), hsi_camera_height(),
+             hsi_camera_mono() ? "true" : "false", hsi_camera_chip_id(), storage_ready() ? "true" : "false",
              total >> 20, free_b >> 20, net_is_station() ? "station" : "access point", net_ip(), ts,
              esp_timer_get_time() / 1000000);
     return send_json(req, "200 OK", body);
@@ -134,7 +136,8 @@ static esp_err_t write_file(const char *path, const void *data, size_t len)
 }
 
 // GET /api/capture?exposure=66666&gain=1.0&pattern=0&comment=...
-// Captures one raw frame and saves IMG_nnnnn.r12 (packed RAW12) and IMG_nnnnn.json.
+// Captures one raw frame and saves IMG_nnnnn.r12 (HQ camera, packed RAW12) or IMG_nnnnn.r10
+// (OV9281, packed RAW10), and IMG_nnnnn.json.
 static esp_err_t capture_get(httpd_req_t *req)
 {
     if (!hsi_camera_ready() || !storage_ready()) {
@@ -144,7 +147,7 @@ static esp_err_t capture_get(httpd_req_t *req)
         return send_json(req, "409 Conflict", "{\"error\":\"a scan or calibration shot is running\"}");
     }
     char v[128];
-    hsi_capture_params_t p = {.exposure_us = 66666, .analog_gain = 1.0f, .pattern = IMX477_TEST_PATTERN_OFF};
+    hsi_capture_params_t p = {.exposure_us = 66666, .analog_gain = 1.0f, .pattern = HSI_TEST_PATTERN_OFF};
     if (query_param(req, "exposure", v, sizeof(v))) {
         long e = atol(v);
         if (e >= 100 && e <= 1000000) {
@@ -160,7 +163,7 @@ static esp_err_t capture_get(httpd_req_t *req)
     if (query_param(req, "pattern", v, sizeof(v))) {
         int t = atoi(v);
         if (t >= 0 && t <= 4) {
-            p.pattern = t;
+            p.pattern = (hsi_test_pattern_t)t;
         }
     }
     char comment[128] = "";
@@ -179,7 +182,7 @@ static esp_err_t capture_get(httpd_req_t *req)
         err = storage_next_name(name, sizeof(name), &number);
     }
     if (err == ESP_OK) {
-        snprintf(path, sizeof(path), STORAGE_DIR "/%s.r12", name);
+        snprintf(path, sizeof(path), STORAGE_DIR "/%s.%s", name, hsi_frame_ext(&fr));
         err = write_file(path, fr.data, fr.len);
     }
     int64_t t2 = esp_timer_get_time();
@@ -189,14 +192,15 @@ static esp_err_t capture_get(httpd_req_t *req)
         strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%S", localtime(&now));
         json_escape(comment, esc, sizeof(esc));
         int n = snprintf(body, sizeof(body),
-                         "{\"file\":\"%s.r12\",\"format\":\"csi2_raw12_packed\",\"width\":%u,\"height\":%u,"
+                         "{\"file\":\"%s.%s\",\"format\":\"%s\",\"width\":%u,\"height\":%u,\"bits\":%u,"
                          "\"bayer\":\"%s\",\"exposure_us\":%lu,\"analog_gain\":%.3f,\"test_pattern\":%d,"
-                         "\"sensor\":\"imx477\",\"mode\":\"2028x1080\",\"time\":\"%s\",\"comment\":\"%s\"}",
-                         name, fr.width, fr.height, fr.bayer, (unsigned long)fr.exposure_us, fr.analog_gain,
-                         (int)p.pattern, ts, esc);
+                         "\"sensor\":\"%s\",\"mode\":\"%ux%u\",\"time\":\"%s\",\"comment\":\"%s\"}",
+                         name, hsi_frame_ext(&fr), hsi_frame_format(&fr), fr.width, fr.height, fr.bits, fr.bayer,
+                         (unsigned long)fr.exposure_us, fr.analog_gain, (int)p.pattern, fr.sensor, fr.width, fr.height,
+                         ts, esc);
         snprintf(path, sizeof(path), STORAGE_DIR "/%s.json", name);
         err = write_file(path, body, n);
-        snprintf(path, sizeof(path), "%s.r12", name);
+        snprintf(path, sizeof(path), "%s.%s", name, hsi_frame_ext(&fr));
         storage_index_add(number, path, comment);
     }
     xSemaphoreGive(s_capture_lock);
@@ -479,10 +483,12 @@ static esp_err_t calibration_get_handler(httpd_req_t *req)
         return httpd_resp_send_500(req);
     }
     int n = snprintf(body, size,
-                     "{\"loaded\":%s,\"source\":\"%s\",\"window\":{\"ul\":[%u,%u],\"lr\":[%u,%u]},"
+                     "{\"loaded\":%s,\"source\":\"%s\",\"sensor\":\"%s\",\"raw_size\":[%u,%u],\"ignored\":\"%s\","
+                     "\"window\":{\"ul\":[%u,%u],\"lr\":[%u,%u],\"mapped\":%s},"
                      "\"scan_band\":[%d,%d],\"target\":{\"center\":[%d,%d],\"radius\":%d},\"webcam_offset\":[%d,%d],"
                      "\"slit\":{\"x\":%.2f,\"cy\":%.1f,\"dxdy\":%.5f,\"measured\":%s,\"time\":\"%s\"}",
-                     c->loaded ? "true" : "false", src, c->win_x0, c->win_y0, c->win_x1, c->win_y1, c->band_top,
+                     c->loaded ? "true" : "false", src, c->sensor, c->raw_w, c->raw_h, c->ignored, c->win_x0, c->win_y0,
+                     c->win_x1, c->win_y1, c->window_mapped ? "true" : "false", c->band_top,
                      c->band_bottom, c->target_x, c->target_y, c->target_r, c->offset_x, c->offset_y, c->slit.x,
                      c->slit.cy, c->slit.dxdy, c->slit.measured ? "true" : "false", c->slit.time);
     const cal_registration_t *r = &c->reg;
@@ -635,16 +641,40 @@ static esp_err_t calibrate_slit_post(httpd_req_t *req)
     if (!query_param(req, "x", v, sizeof(v))) {
         return send_json(req, "400 Bad Request", "{\"error\":\"x missing\"}");
     }
-    cal_slit_t slit = {.x = strtod(v, NULL), .cy = CAL_RAW_H / 2.0, .measured = false};
+    const calibration_t *cal = calibration_get();
+    cal_slit_t slit = {.x = strtod(v, NULL), .cy = cal->raw_h / 2.0, .measured = false};
     if (query_param(req, "dxdy", v, sizeof(v))) {
         slit.dxdy = strtod(v, NULL);
     }
-    if (slit.x < 0 || slit.x >= CAL_RAW_W || fabs(slit.dxdy) > 0.5) {
+    if (slit.x < 0 || slit.x >= cal->raw_w || fabs(slit.dxdy) > 0.5) {
         return send_json(req, "400 Bad Request", "{\"error\":\"x must be inside the frame\"}");
     }
     time_t now = time(NULL);
     strftime(slit.time, sizeof(slit.time), "%Y-%m-%dT%H:%M:%S", localtime(&now));
     if (calibration_save_slit(&slit) != ESP_OK) {
+        return send_json(req, "500 Internal Server Error", "{\"error\":\"could not save calibration.json\"}");
+    }
+    return calibration_get_handler(req);
+}
+
+// POST /api/calibration/window?ul=466,198&lr=738,786 : the scan window, in raw pixels of this
+// sensor's frame (even numbers, lr exclusive). Kept in calibration.json.
+static esp_err_t calibration_window_post(httpd_req_t *req)
+{
+    char ul[24], lr[24];
+    int a, b, c, d;
+    if (!query_param(req, "ul", ul, sizeof(ul)) || !query_param(req, "lr", lr, sizeof(lr)) ||
+        sscanf(ul, "%d,%d", &a, &b) != 2 || sscanf(lr, "%d,%d", &c, &d) != 2) {
+        return send_json(req, "400 Bad Request", "{\"error\":\"ul=x0,y0 and lr=x1,y1 are needed\"}");
+    }
+    if (calsteps_busy() || scan_running()) {
+        return send_json(req, "409 Conflict", "{\"error\":\"a scan or calibration shot is running\"}");
+    }
+    esp_err_t err = calibration_save_window(a, b, c, d);
+    if (err == ESP_ERR_INVALID_ARG) {
+        return send_json(req, "400 Bad Request", "{\"error\":\"window must be even numbers inside the frame\"}");
+    }
+    if (err != ESP_OK) {
         return send_json(req, "500 Internal Server Error", "{\"error\":\"could not save calibration.json\"}");
     }
     return calibration_get_handler(req);
@@ -791,6 +821,7 @@ esp_err_t web_start(void)
         {.uri = "/api/scan/cancel", .method = HTTP_POST, .handler = scan_cancel_post},
         {.uri = "/api/calibration", .method = HTTP_GET, .handler = calibration_get_handler},
         {.uri = "/api/calibration/offset", .method = HTTP_POST, .handler = calibration_offset_post},
+        {.uri = "/api/calibration/window", .method = HTTP_POST, .handler = calibration_window_post},
         {.uri = "/api/calibrate/start", .method = HTTP_POST, .handler = calibrate_start_post},
         {.uri = "/api/calibrate/status", .method = HTTP_GET, .handler = calibrate_status_get},
         {.uri = "/api/calibrate/clear", .method = HTTP_POST, .handler = calibrate_clear_post},

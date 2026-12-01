@@ -27,7 +27,26 @@ menu "Hyperspectral scanner"
             default 80
     endmenu
 
-    menu "HQ Camera (IMX477)"
+    menu "Hyperspectral camera"
+        choice HSI_CAM_SENSOR
+            prompt "Sensor"
+            default HSI_CAM_SENSOR_DETECT
+            help
+                Which camera is on the CSI connector. "Detect" tries the HQ Camera
+                (IMX477) first, then the OV9281, and uses whichever answers.
+            config HSI_CAM_SENSOR_DETECT
+                bool "Detect (IMX477 or OV9281)"
+            config HSI_CAM_SENSOR_IMX477
+                bool "Raspberry Pi HQ Camera (IMX477, colour, 2028x1080 RAW12)"
+            config HSI_CAM_SENSOR_OV9281
+                bool "OV9281 (monochrome global shutter, 1280x800 RAW10)"
+        endchoice
+        config HSI_OV9281_I2C_ADDR
+            hex "OV9281 I2C address"
+            default 0x60
+            help
+                0x60 on the Raspberry Pi style OV9281 boards (SID pin low). The
+                other address (0x70) is tried as well.
         config HSI_CAM_I2C_PORT
             int "I2C port"
             default 0
@@ -44,7 +63,7 @@ menu "Hyperspectral scanner"
             int "Camera power enable GPIO (-1 if the board ties it on)"
             default -1
             help
-                The HQ Camera's regulators stay off until the CAM_GPIO pin on
+                The camera board's regulators stay off until the CAM_GPIO pin on
                 the 15-pin connector is driven high.
         config HSI_CAM_ROTATE_180
             bool "Rotate image 180 degrees (as the Pi scanner did)"
@@ -113,9 +132,12 @@ menu "Hyperspectral scanner"
             int "Raw window left (even)"
             default 466
             help
-                Part of each 2028x1080 raw frame saved during a scan. Defaults are
-                the Pi calibration hsiInfo ul/lr padded by 2 pixels, as
+                Part of each 2028x1080 HQ camera raw frame saved during a scan.
+                Defaults are the Pi calibration hsiInfo ul/lr padded by 2 pixels, as
                 captureServer.py did. Set all four to 0 to save whole frames.
+                With the OV9281 the same patch of sensor (measured from the frame
+                centre, scaled by pixel size) is used until calibration.json gives
+                an OV9281 window.
         config HSI_WINDOW_Y0
             int "Raw window top (even)"
             default 198

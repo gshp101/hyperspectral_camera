@@ -10,11 +10,14 @@
 // Wavelength: a calibration scan of synthetic frames, mostly a daylight-like scene, with a
 // fluorescent lamp (mercury and phosphor lines) in a few frames and rows, through the smile
 // and a Bayer filter. The test checks the fitted wavelength of every window column.
+// Smile and wavelength run a second time as a monochrome sensor (OV9281).
+// Unpack: RAW12 and RAW10 rows unpacked from every start column (main/raw_unpack.h).
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "calib_math.h"
+#include "raw_unpack.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -156,7 +159,7 @@ static double smile_truth(double y)
     return 4.0e-5 * (y - 470) * (y - 470) - 2.0;
 }
 
-static int test_smile(int lines, const char *name)
+static int test_smile(int lines, int mono, const char *name)
 {
     const int x_first = 434, y_first = 198, ncols = 336, nrows = 588;
     uint16_t *raw = malloc((size_t)ncols * nrows * 2);
@@ -175,7 +178,8 @@ static int test_smile(int lines, const char *name)
                 s *= 1 - dip_d[i] * exp(-pow((x - dip_x[i]) / dip_w[i], 2));
             }
             int p = r & 1, q = c & 1;
-            double resp = p == 0 && q == 0 ? exp(-pow((x - 520) / 90, 2))
+            double resp = mono                ? 0.3 + 0.7 * exp(-pow((x - 600) / 200, 2))
+                        : p == 0 && q == 0 ? exp(-pow((x - 520) / 90, 2))
                         : p == 1 && q == 1 ? exp(-pow((x - 690) / 90, 2))
                                            : exp(-pow((x - 600) / 80, 2));
             double v = 256 + 3200 * s * resp + 6 * nrand();
@@ -256,8 +260,14 @@ static double daylight(double l)
     return v;
 }
 
+// Monochrome sensor (OV9281): one broad response for every pixel.
+static int s_mono;
+
 static double bayer_resp(int p, int q, double l)
 {
+    if (s_mono) {
+        return 0.35 + 0.65 * exp(-pow((l - 600) / 180, 2));
+    }
     if (p == 0 && q == 0) {
         return exp(-pow((l - 600) / 50, 2)) + 0.05;
     }
@@ -268,8 +278,10 @@ static double bayer_resp(int p, int q, double l)
 }
 
 // sigma_px: line width in pixels. with_lamp: 0 none, 1 tri-phosphor, 2 mercury lines only. prior_off_nm / prior_scale: how wrong the starting guess is.
-static int test_wavelength(double sigma_px, double prior_off_nm, double prior_scale, int with_lamp, const char *name)
+static int test_wavelength(double sigma_px, double prior_off_nm, double prior_scale, int with_lamp, int mono,
+                           const char *name)
 {
+    s_mono = mono;
     const int x_first = 418, y_first = 198, ncols = 368, nrows = 588, nframes = 40;
     cm_smile_t sm = {.degree = 2, .yc = 470, .ys = 100, .c = {0, 0, 0.4}, .y_ref = 470};
     uint16_t *raw = malloc((size_t)ncols * nrows * 2);
@@ -291,8 +303,8 @@ static int test_wavelength(double sigma_px, double prior_off_nm, double prior_sc
             }
         }
         int satd = 0;
-        cm_wl_frame_spectrum(raw, ncols, ncols, nrows, x_first, y_first, &sm, 256, 4000, work, specs + (size_t)f * ncols,
-                             &scores[f], &satd);
+        cm_wl_frame_spectrum(raw, ncols, ncols, nrows, x_first, y_first, &sm, mono ? 1 : 2, 256, 4000, work,
+                             specs + (size_t)f * ncols, &scores[f], &satd);
         sat_pairs += satd;
     }
     int used = cm_wl_combine(specs, scores, nframes, ncols, spec);
@@ -339,7 +351,58 @@ static int test_wavelength(double sigma_px, double prior_off_nm, double prior_sc
     free(scores);
     free(work);
     free(spec);
+    s_mono = 0;
     return ok;
+}
+
+// ---- Raw unpacking (raw_unpack.h) ----
+
+// Packs 12-bit or 10-bit values the way the sensors send them, unpacks them back at every
+// start column and length, and checks the 12-bit scale (10-bit values come back shifted by 2).
+static int test_unpack(int bits)
+{
+    const int w = 40, h = 3;
+    uint16_t v[3][40];
+    uint8_t packed[3 * 40 * 12 / 8];
+    const int stride = w * bits / 8;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            v[y][x] = (uint16_t)((y * 977 + x * 131 + 7) % (1 << bits));
+        }
+        uint8_t *row = packed + y * stride;
+        if (bits == 12) {
+            for (int x = 0; x < w; x += 2) {
+                uint8_t *p = row + x / 2 * 3;
+                p[0] = v[y][x] >> 4;
+                p[1] = v[y][x + 1] >> 4;
+                p[2] = (v[y][x] & 15) | (v[y][x + 1] & 15) << 4;
+            }
+        } else {
+            for (int x = 0; x < w; x += 4) {
+                uint8_t *p = row + x / 4 * 5;
+                p[4] = 0;
+                for (int k = 0; k < 4; k++) {
+                    p[k] = v[y][x + k] >> 2;
+                    p[4] |= (v[y][x + k] & 3) << (2 * k);
+                }
+            }
+        }
+    }
+    int bad = 0;
+    uint16_t out[40];
+    for (int y = 0; y < h; y++) {
+        for (int x0 = 0; x0 < w; x0++) {
+            for (int n = 0; x0 + n <= w; n++) {
+                raw_unpack_row(packed, w, bits, y, x0, n, out);
+                for (int i = 0; i < n; i++) {
+                    bad += out[i] != (uint16_t)(v[y][x0 + i] << (12 - bits));
+                }
+            }
+        }
+    }
+    printf("%-34s %s  %d mismatches\n", bits == 12 ? "unpack RAW12" : "unpack RAW10 (to 12-bit scale)",
+           bad ? "FAIL" : "PASS", bad);
+    return bad == 0;
 }
 
 int main(void)
@@ -355,14 +418,20 @@ int main(void)
     truth_t t4 = {0.45, 0.0, 0, 1.5, 345, 225};
     ok &= test_registration(&t4, "registration, larger scale");
     ok &= test_blank();
-    ok &= test_smile(1, "smile, spectrum with lines");
-    ok &= test_smile(0, "smile, smooth spectrum");
+    ok &= test_smile(1, 0, "smile, spectrum with lines");
+    ok &= test_smile(0, 0, "smile, smooth spectrum");
     ok &= test_slit();
-    ok &= test_wavelength(1.6, 0, 1.0, 1, "wavelength, fluorescent scan");
-    ok &= test_wavelength(0.8, 0, 1.0, 1, "wavelength, sharp lines");
-    ok &= test_wavelength(1.6, 35, 0.85, 1, "wavelength, prior far off");
-    ok &= test_wavelength(1.6, 0, 1.0, 2, "wavelength, mercury lines only");
-    ok &= test_wavelength(1.6, 0, 1.0, 0, "wavelength, no lamp refused");
+    ok &= test_wavelength(1.6, 0, 1.0, 1, 0, "wavelength, fluorescent scan");
+    ok &= test_wavelength(0.8, 0, 1.0, 1, 0, "wavelength, sharp lines");
+    ok &= test_wavelength(1.6, 35, 0.85, 1, 0, "wavelength, prior far off");
+    ok &= test_wavelength(1.6, 0, 1.0, 2, 0, "wavelength, mercury lines only");
+    ok &= test_wavelength(1.6, 0, 1.0, 0, 0, "wavelength, no lamp refused");
+    // Mono runs last so the tests above see the same random numbers as before.
+    ok &= test_smile(1, 1, "smile, mono sensor");
+    ok &= test_wavelength(1.6, 0, 1.0, 1, 1, "wavelength, mono sensor");
+    ok &= test_wavelength(0.8, 0, 1.0, 1, 1, "wavelength, mono sensor, sharp lines");
+    ok &= test_unpack(12);
+    ok &= test_unpack(10);
     printf(ok ? "all passed\n" : "SOME FAILED\n");
     return ok ? 0 : 1;
 }

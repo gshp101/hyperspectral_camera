@@ -15,6 +15,7 @@ over Wi-Fi. It builds for the ESP32-P4 but has not been run on hardware yet.
 | --- | --- |
 | Waveshare ESP32-P4-WIFI6-DEV-KIT | ESP32-P4, 32 MB PSRAM, ESP32-C6 for Wi-Fi, MIPI CSI, TF slot, USB-A host |
 | Raspberry Pi HQ Camera (IMX477) | Same camera and optics as the Pi build |
+| or an OV9281 board | Alternative: 1 MP monochrome global shutter, Pi-style 15-pin board (Arducam, Innomaker, Waveshare); see below |
 | Camera cable | Match the board's CSI connector to the camera's 15-pin 1 mm FPC |
 | microSD card | 32 GB or larger, A1/U3, FAT32 or exFAT |
 | A4988 stepper driver | Kept from the Pi build (milestone 3) |
@@ -42,11 +43,39 @@ with it flashed. If Wi-Fi fails to start, flash it from the
 
 All under `idf.py menuconfig` -> Hyperspectral scanner:
 
+- **Sensor** (Hyperspectral camera menu): *Detect* (default) tries the HQ Camera, then the
+  OV9281. Pick one to skip the probe.
 - **Camera I2C SDA/SCL** default to GPIO7/GPIO8. Confirm against the board schematic.
-- **Camera power enable GPIO.** The HQ Camera stays off until CAM_GPIO on its connector is
+- **Camera power enable GPIO.** The camera board stays off until CAM_GPIO on its connector is
   high. Set this if the board routes that pin to a GPIO.
 - **MIPI PHY LDO** (channel 3, 2500 mV) and **SD card LDO** (channel 4) match Espressif's
   and Waveshare's P4 boards.
+
+## OV9281 monochrome camera
+
+The OV9281 is an alternative to the HQ Camera: 1280x800 pixels of 3 um, no colour filter, a
+global shutter, and 10-bit output. Without the Bayer filter every pixel sees every
+wavelength, so a spectrum is sampled at every column instead of every other one per colour,
+and nothing needs de-Bayering.
+
+- **Driver**: `components/ov9281/`, written for this project. ESP-IDF's `esp_cam_sensor` does
+  have an OV9281 driver, but only 8-bit output at 640x400 or 1280x720 and no exposure longer
+  than one frame (about 20 ms), so it is not used. Ours runs the full 1280x800 array at
+  RAW10, 2 lanes at 800 Mbit/s, exposures up to about 476 ms, gain 1 to 15.9. Register values
+  come from the mainline Linux `ov9282` driver.
+- **Values**: frames are kept packed as sent (`IMG_nnnnn.r10`, RAW10, 1.3 MB). Everything after
+  the camera works on the 12-bit scale, so 10-bit samples are shifted up by 2 when unpacked
+  (black level 64 becomes 256, the same as the HQ camera). Scan files say `"sensor":"ov9281"`,
+  `"mono":true`, `"sensor_bits":10`.
+- **Calibration**: each section of `calibration.json` now records the sensor that took it.
+  Registration, slit, smile and wavelength taken with the HQ camera are ignored on the
+  OV9281 (the web page lists them); take them again. The scan window (from the Pi file or
+  menuconfig) is moved to the same patch of the new sensor, measured from the frame centre and
+  scaled by pixel size, until you set one with `POST /api/calibration/window?ul=x0,y0&lr=x1,y1`.
+  The smile is taken out one pixel at a time instead of one Bayer cell. The Pi's wavelength
+  list is moved the same way and only used as a starting guess for the lamp fit.
+- **Pi tools**: `read_raw.py` and `read_scan.py` read both sensors. The Pi's viewer
+  de-Bayers the windows; for an OV9281 scan `read_scan.py --pickle` adds `'mono': True`.
 
 ## Motor wiring
 
@@ -228,10 +257,12 @@ mercury-only lamp, and a scan without a lamp that must be refused.
 Browse to the address printed on the serial console (or join the `hsi-scanner` access
 point, password `hyperspectral`, and browse to http://192.168.4.1/).
 
-- **Capture** saves `hsi/IMG_nnnnn.r12` (the raw frame, 2028x1080 RAW12 packed, 3.3 MB)
-  and `hsi/IMG_nnnnn.json` (exposure, gain, Bayer order, time, comment). `hsi/index.csv`
+- **Capture** saves `hsi/IMG_nnnnn.r12` (the raw frame, 2028x1080 RAW12 packed, 3.3 MB; with
+  the OV9281 `IMG_nnnnn.r10`, 1280x800 RAW10, 1.3 MB) and `hsi/IMG_nnnnn.json` (sensor, format,
+  exposure, gain, Bayer order or `mono`, time, comment). `hsi/index.csv`
   lists every capture, like the Pi's image database.
-- **Test pattern** set to colour bars checks the whole camera path without optics.
+- **Test pattern** set to colour bars checks the whole camera path without optics (the
+  OV9281 shows grey bars for any pattern).
 - Files can be downloaded from the page, or read straight off the card.
 
 HTTP API: `GET /api/status`, `GET /api/capture?exposure=66666&gain=1.0&pattern=0&comment=...`,
@@ -240,6 +271,7 @@ HTTP API: `GET /api/status`, `GET /api/capture?exposure=66666&gain=1.0&pattern=0
 `POST /api/motor/sleep`, `GET /api/webcam/status`, `GET /api/webcam/test`,
 `POST /api/scan/start?angle=90&exposure=66666&comment=...`, `GET /api/scan/status`,
 `POST /api/scan/cancel`, `GET /api/calibration`, `POST /api/calibration/offset?col=..&row=..`,
+`POST /api/calibration/window?ul=466,198&lr=738,786`,
 `POST /api/calibrate/start?step=registration|slit|smile|wavelength&exposure=0` (wavelength also
 takes `angle=30`, 0 = hold still), `GET /api/calibrate/status`, `POST /api/calibrate/cancel`,
 `POST /api/calibrate/slit?x=1014&dxdy=0`, `POST /api/calibrate/clear?what=registration|slit|smile|wavelength`,
@@ -256,8 +288,8 @@ python3 tools/read_raw.py IMG_00001.json --window 466 198 738 786   # Pi calibra
 
 ## First bring-up checklist
 
-1. Serial log shows `found IMX477, chip id 0x0477`. If not: cable orientation, the enable
-   GPIO, and the I2C pins.
+1. Serial log shows `found IMX477, chip id 0x0477` (or `found OV9281 at 0x60, chip id 0x9281`).
+   If not: cable orientation, the enable GPIO, and the I2C pins.
 2. Capture with the colour-bar test pattern. The PNG preview should show clean vertical
    bars. Scrambled bars mean the byte order needs fixing (try `--swap-words`).
 3. Capture a real scene at 66666 us and compare with a Pi capture of the same scene.
@@ -278,6 +310,8 @@ python3 tools/read_raw.py IMG_00001.json --window 466 198 738 786   # Pi calibra
 | --- | --- |
 | `main/` | Application: camera capture, webcam, scan loop, SD storage, Wi-Fi, web server and page |
 | `components/imx477/` | IMX477 sensor driver (I2C register control) |
+| `components/ov9281/` | OV9281 sensor driver (I2C register control, 1280x800 RAW10) |
+| `main/raw_unpack.h` | Unpacks RAW12 and RAW10 rows to 12-bit values |
 | `components/stepper/` | A4988 stepper and limit switches, port of `motor.py` |
 | `components/imx477/imx477_regs.h` | Sensor register tables, generated by `tools/gen_imx477_regs.py` |
 | `tools/read_raw.py` | Unpacks captured frames into numpy arrays and PNG previews |
@@ -289,4 +323,5 @@ python3 tools/read_raw.py IMG_00001.json --window 466 198 738 786   # Pi calibra
 | `tools/gen_imx477_regs.py` | Regenerates the register tables from the Raspberry Pi Linux driver |
 
 The register tables are values read out of the Raspberry Pi Linux `imx477` driver (GPL-2.0)
-by `tools/gen_imx477_regs.py`. They are sensor settings, and no driver code is reused.
+by `tools/gen_imx477_regs.py`, and out of the mainline Linux `ov9282` driver for the OV9281.
+They are sensor settings, and no driver code is reused.

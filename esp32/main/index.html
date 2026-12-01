@@ -52,7 +52,7 @@
   a snapshot and the scanner works out which webcam pixel sees each row of the slit.</p>
   <button id="calReg">Take registration snapshot</button>
   <p><b>2. Slit position</b> (optional). With the grating still out, put the slit back and light it
-  evenly. Without this the slit is taken to be at the centre of the HQ camera frame.</p>
+  evenly. Without this the slit is taken to be at the centre of the hyperspectral camera frame.</p>
   <button id="calSlit">Find slit</button>
   or set it by hand: column <input id="slitX" type="number" step="0.1" min="0" max="2027" style="width:6em">
   <button id="slitSet">Set</button>
@@ -87,7 +87,7 @@
     <option value="3">Grey bars</option>
     <option value="1">Solid colour</option>
     <option value="4">PN9 noise</option>
-  </select><br>
+  </select> <small>(the OV9281 has one pattern: grey bars)</small><br>
   <label for="comment">Comment</label> <input id="comment" type="text" size="40"><br>
   <button id="capture">Capture</button>
   <div id="result"></div>
@@ -204,9 +204,12 @@ function showCal() {
     : 'No registration yet: scans use the centre column of the webcam.';
   if (document.activeElement !== document.getElementById('slitX'))
     document.getElementById('slitX').value = cal.slit.x.toFixed(1);
-  document.getElementById('calInfo').textContent = cal.loaded
+  const win = `${cal.sensor} window ${cal.window.ul.join(',')}-${cal.window.lr.join(',')}` +
+    (cal.window.mapped ? ' (moved over from the HQ camera; set it for this sensor)' : '') +
+    (cal.ignored ? `; taken with the other sensor, so ignored: ${cal.ignored}` : '');
+  document.getElementById('calInfo').textContent = (cal.loaded
     ? `calibration ${cal.source}, offset ${cal.webcam_offset.join(', ')}`
-    : 'no calibration.json on the SD card (using built-in window and band)';
+    : 'no calibration.json on the SD card (using built-in window and band)') + '; ' + win;
   document.getElementById('setOffset').disabled = !cal.loaded;
 }
 async function loadCalibration() {
@@ -217,7 +220,7 @@ async function loadCalibration() {
 }
 document.getElementById('setOffset').onclick = () => {
   pickingOffset = true;
-  document.getElementById('calInfo').textContent = 'click the viewfinder where the HQ camera target really is';
+  document.getElementById('calInfo').textContent = 'click the viewfinder where the hyperspectral camera target really is';
 };
 document.getElementById('vf').onclick = async (ev) => {
   if (!pickingOffset) return;

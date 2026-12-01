@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Check the registration and smile calibration on a computer.
 
-Copy hsi/calibration.json, CAL_REG.r12, CAL_REG.json and CAL_REG.jpg off the SD card, then:
+Copy hsi/calibration.json, CAL_REG.r12 (CAL_REG.r10 with the OV9281), CAL_REG.json and
+CAL_REG.jpg off the SD card, then:
 
     python3 check_calibration.py calibration.json --reg CAL_REG.json --jpg CAL_REG.jpg
     python3 check_calibration.py calibration.json --smile          # the measured smile and its fit
     python3 check_calibration.py calibration.json --wavelength CAL_WL.csv   # the lamp lines and fit
 
---reg writes CAL_REG_check.png: the webcam snapshot with the HQ camera snapshot laid over it
+--reg writes CAL_REG_check.png: the webcam snapshot with the hyperspectral camera snapshot laid over it
 as a checkerboard through the registration map. Edges should run straight across the
 squares. The slit line is drawn in green.
 --smile prints the measured shift of each block of rows against the fitted curve, and writes
@@ -42,7 +43,9 @@ def warp(reg, x, y):
 
 
 def slit_x(cal, y):
-    s = cal.get('slit', {'x': 1014.0, 'cy': 540.0, 'dxdy': 0.0})
+    # Without a slit shot the slit is the frame centre (2028x1080 HQ camera, 1280x800 OV9281).
+    w, h = cal.get('registration', {}).get('picam_size', [2028, 1080])
+    s = cal.get('slit', {'x': w / 2.0, 'cy': h / 2.0, 'dxdy': 0.0})
     return s['x'] + s.get('dxdy', 0.0) * (np.asarray(y, float) - s['cy'])
 
 
@@ -173,7 +176,7 @@ def check_wavelength(cal, csv_path, out_png):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('calibration')
-    ap.add_argument('--reg', help='CAL_REG.json (with CAL_REG.r12 beside it)')
+    ap.add_argument('--reg', help='CAL_REG.json (with CAL_REG.r12 or .r10 beside it)')
     ap.add_argument('--jpg', help='CAL_REG.jpg')
     ap.add_argument('--smile', action='store_true')
     ap.add_argument('--wavelength', nargs='?', const='', metavar='CAL_WL.csv',

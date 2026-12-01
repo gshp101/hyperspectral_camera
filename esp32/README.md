@@ -139,9 +139,9 @@ To correct it, press **Set target offset** and click where the HQ camera target 
 is on the viewfinder. The new offset is saved back into `calibration.json`. Each scan
 header records which calibration it was taken with.
 
-## Registration and smile calibration
+## Registration, smile and wavelength calibration
 
-Two shots taken on the scanner itself, from the **Calibration** box on the page. Results go
+Calibration shots taken on the scanner itself, from the **Calibration** box on the page. Results go
 into `hsi/calibration.json` (created if the card has none) and are used by every scan after.
 
 1. **Registration** (slit and grating out). Point at a flat, well lit, detailed scene (a
@@ -160,10 +160,34 @@ into `hsi/calibration.json` (created if the card has none) and are used by every
    features to match. A halogen lamp works too. Press **Take smile shot**. Each block of 8
    rows is matched against the centre rows, colour by colour, and a quadratic is fitted to
    the shifts. The centre rows keep their wavelengths.
+4. **Wavelength** (slit and grating in, after the smile). Put a fluorescent lamp in the scene:
+   a tube or an energy-saving bulb, switched on, small enough to sit inside the swept view.
+   Set the sweep (30 degrees by default) and press **Scan fluorescent lamp**. The scanner
+   sweeps like a normal scan without writing a scan file. Each frame's rows have their smile
+   taken out, and the row pairs whose spectra show sharp emission lines are added up; the
+   frames that saw the lamp best (at least half the best frame's line contrast) make the
+   lamp spectrum. In it the scanner finds the lines, fits each with a Gaussian (separate
+   heights for the two Bayer colours of a row), and matches them to the lamp's known lines:
+   mercury 404.7, 435.8, 546.1 and 577.0/579.1 nm, and the phosphor lines Tb 487.7 and
+   542.4 nm and Eu 611.6 nm. Close pairs (Tb 542.4 next to Hg 546.1, and the Hg 577/579
+   doublet) are fitted as two lines a known distance apart, so the mercury line keeps its
+   exact wavelength; a pair too close to split is matched at its mean. A quadratic (straight
+   line with fewer than four lines) is then fitted from raw column to wavelength, weighting
+   the mercury lines most. At least two mercury lines must match. The search starts from the
+   Pi's wavelength list in `calibration.json` (or the previous fit) but finds the lines even
+   if that is 80 nm or 30% off. With a sweep of 0 the motor stays still and 16 frames are
+   added: point the slit straight at the lamp. Automatic exposure starts at 20 ms and halves
+   whenever a frame saturates; saturated rows are left out. **Cancel** stops the scan.
+   The result is the wavelength of every raw column for smile-corrected rows. The lines run
+   from about 405 to 612 nm, so the red end of the window past 612 nm is extrapolated; expect
+   a few tenths of a nm inside the lines and up to about half a nm at the red end.
 
 Exposure is automatic unless one is typed in. The page warns if the shot was saturated or
 dim. Each shot keeps its raw frame on the card (`CAL_REG.r12`, `CAL_SLIT.r12`,
-`CAL_SMILE.r12`, each with a `.json`, plus the webcam's `CAL_REG.jpg`).
+`CAL_SMILE.r12`, `CAL_WL.r12` (the frame that saw the lamp best), each with a `.json`, plus
+the webcam's `CAL_REG.jpg` and the lamp spectrum `CAL_WL.csv`: column, wavelength, counts).
+Retake the wavelength scan after the smile shot changes, since it is measured on
+smile-corrected rows.
 
 **During a scan**, with a registration the webcam line has one pixel per raw window row:
 the webcam pixel that sees the same point as that row of the slit (`"line": "registered"`
@@ -172,22 +196,32 @@ calibration, each raw window row is shifted back by its smile before it is writt
 shift moves in whole Bayer cells plus a fraction, interpolating between pixels of the same
 colour, so the Bayer pattern is kept. The scan header records the smile curve that was
 applied. Both can be turned off per scan with the two boxes under **Scan**, or
-`line=centre` and `smile=0` in the API.
+`line=centre` and `smile=0` in the API. With a wavelength calibration, the scan header's
+`"wavelength"` holds the column-to-wavelength polynomial (`"rows_match": false` warns that the
+scan's smile setting differs from the wavelength scan's). `tools/read_scan.py` prints the
+window's wavelength range, `ScanFile.wavelengths()` gives one wavelength per window column, and
+`--pickle` puts them in the info dict as `'wavelengths'`.
 
 Check the results on a computer:
 
 ```sh
 python3 tools/check_calibration.py calibration.json --reg CAL_REG.json --jpg CAL_REG.jpg
 python3 tools/check_calibration.py calibration.json --smile
+python3 tools/check_calibration.py calibration.json --wavelength CAL_WL.csv
 ```
 
 The first writes `CAL_REG_check.png`, the webcam frame with the HQ camera frame laid over it
 in a checkerboard. Edges should run straight across the squares. The second lists the
 measured shift of each row block against the fit, and plots it if matplotlib is installed.
+The third lists the lamp lines that matched with their residuals, and plots the lamp
+spectrum against wavelength with the known lines marked (`calibration_wavelength.png`).
 
 The calibration maths (`main/calib_math.c`) is plain C, and `make -C test` runs it on
 synthetic images: registrations at several rotations, scales and a mirror, a blank scene
-that must be refused, smile on spectra with and without absorption lines, and the slit.
+that must be refused, smile on spectra with and without absorption lines, the slit, and
+wavelength scans: a tri-phosphor lamp in a few frames of a daylight scene (with smile, Bayer
+colours, noise and a saturated frame), sharper lines, a starting guess 35 nm and 15% off, a
+mercury-only lamp, and a scan without a lamp that must be refused.
 
 ## Using it
 
@@ -206,8 +240,9 @@ HTTP API: `GET /api/status`, `GET /api/capture?exposure=66666&gain=1.0&pattern=0
 `POST /api/motor/sleep`, `GET /api/webcam/status`, `GET /api/webcam/test`,
 `POST /api/scan/start?angle=90&exposure=66666&comment=...`, `GET /api/scan/status`,
 `POST /api/scan/cancel`, `GET /api/calibration`, `POST /api/calibration/offset?col=..&row=..`,
-`POST /api/calibrate/start?step=registration|slit|smile&exposure=0`, `GET /api/calibrate/status`,
-`POST /api/calibrate/slit?x=1014&dxdy=0`, `POST /api/calibrate/clear?what=registration|slit|smile`,
+`POST /api/calibrate/start?step=registration|slit|smile|wavelength&exposure=0` (wavelength also
+takes `angle=30`, 0 = hold still), `GET /api/calibrate/status`, `POST /api/calibrate/cancel`,
+`POST /api/calibrate/slit?x=1014&dxdy=0`, `POST /api/calibrate/clear?what=registration|slit|smile|wavelength`,
 and the viewfinder stream at `http://<scanner>:81/webcam`. `scan/start` also takes `line=centre`
 and `smile=0` to skip the calibration.
 

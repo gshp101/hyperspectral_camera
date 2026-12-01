@@ -15,6 +15,8 @@
 // point as that row (needs the registration calibration); "centre_column" = the webcam's centre
 // column, top to bottom, as on the Pi. Header "smile": the shift taken out of each row when
 // "applied" is true (window values are then resampled along the row, colour by colour).
+// Header "wavelength" (when calibrated): nm of raw column x = sum coeffs[k] * ((x - xc) / xs)^k;
+// "rows_match" is false when the scan's smile setting differs from the wavelength scan's.
 // Overview webcam frames (start, centre, end) are saved as SCAN_nnnnn_ovN.jpg.
 #pragma once
 

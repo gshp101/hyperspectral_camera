@@ -5,6 +5,9 @@
 // from one snapshot taken by each camera with the slit and grating removed.
 // Smile: the sideways shift of the spectrum on each raw row, from one frame of a
 // broadband source taken through the slit and grating.
+// Wavelength: raw column -> wavelength, from a scan with a fluorescent lamp in the scene. The
+// lamp's mercury and rare-earth phosphor lines are found in the smile-corrected spectra and
+// matched to their known wavelengths.
 #pragma once
 
 #include <stdbool.h>
@@ -93,6 +96,68 @@ typedef struct {
 int cm_smile_measure(const uint16_t *raw, int stride, int ncols, int nrows, int x_first, int y_first, int block_rows,
                      int max_shift_px, int degree, cm_smile_t *out);
 double cm_smile_shift(const cm_smile_t *s, double y);
+
+// ---- Wavelength (fluorescent lamp) ----
+
+#define CM_WL_MAX_DEGREE 3
+#define CM_WL_MAX_PEAKS 40
+#define CM_WL_MAX_LINES 12
+
+typedef struct {
+    float x;                  // raw column of the line centre (reference rows of the smile)
+    float height;             // above the background, both colour channels added
+    float fwhm_px;
+    float snr;
+    int line;                 // index into cm_wl_t.lines, -1 = not matched
+} cm_wl_peak_t;
+
+typedef struct {
+    float nm;                 // reference wavelength (for an unresolved pair, their weighted mean)
+    float x;                  // measured raw column
+    float resid_nm;           // measured - fit
+    float weight;             // 0 = rejected as an outlier
+    char name[24];            // "Hg 435.8", or "Tb 542.4 + Hg 546.1" for an unresolved pair
+} cm_wl_line_t;
+
+typedef struct {
+    int degree;
+    double xc, xs;            // nm(x) = sum c[k] * ((x - xc) / xs)^k, x in raw columns
+    double c[CM_WL_MAX_DEGREE + 1];
+    double rms_nm;            // fit residual over the matched lines
+    double nm_per_px;         // dispersion at xc
+    double fwhm_nm;           // median width of the matched lines: the spectral resolution
+    int hg_lines;             // matched mercury lines (exact wavelengths)
+    int npeaks;
+    cm_wl_peak_t peaks[CM_WL_MAX_PEAKS];
+    int nlines;               // lines matched (including rejected ones, weight 0)
+    cm_wl_line_t lines[CM_WL_MAX_LINES];
+    char error[96];
+} cm_wl_t;
+
+double cm_wl_nm(const cm_wl_t *w, double x);
+
+// One frame of the calibration scan. raw is a strip of the frame as for cm_smile_measure (x_first
+// and y_first even). Each row is first shifted back by its smile (smile may be NULL), keeping
+// the Bayer colours apart, then the two rows of each Bayer cell are added, black subtracted.
+// Each row pair is scored by how sharply its spectrum peaks (emission lines); the pairs that
+// see the lamp are added into spec[ncols]. Row pairs with a pixel at or above sat are skipped.
+// work: nrows/2 * ncols floats, or NULL to allocate.
+// Returns the number of row pairs added; *score is the best pair's score (about 10 or more
+// means emission lines), *saturated the number of saturated row pairs.
+int cm_wl_frame_spectrum(const uint16_t *raw, int stride, int ncols, int nrows, int x_first, int y_first,
+                         const cm_smile_t *smile, int black, int sat, float *work, float *spec, float *score,
+                         int *saturated);
+
+// Adds the spectra of the frames that saw the lamp best (score at least half the best) into
+// out[ncols]. specs: nframes * ncols. Returns the number of frames used.
+int cm_wl_combine(const float *specs, const float *scores, int nframes, int ncols, float *out);
+
+// Finds the emission lines in spec (columns x_first..x_first+ncols-1) and fits the wavelength
+// of each column. The prior (nm at column prior_x, nm per column) only sets where to look:
+// the dispersion may be 30% off and the offset up to 80 nm. degree: 1 or 2 (2 needs 5 lines,
+// otherwise 1 is used). Returns 0 on success; on failure out->error says why.
+int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double prior_x, double prior_nm_per_px,
+              int degree, cm_wl_t *out);
 
 #ifdef __cplusplus
 }

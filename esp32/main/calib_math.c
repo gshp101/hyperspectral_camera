@@ -1104,3 +1104,925 @@ done:
     free(res);
     return rc;
 }
+
+// ---- Wavelength (fluorescent lamp) ----
+
+// Lines of a fluorescent lamp in the 400-700 nm range (air wavelengths, nm). The mercury lines
+// are exact. The rare-earth phosphor lines (Tb3+ green, Eu3+ red in Y2O3:Eu) are narrow groups
+// whose peak is known to a few tenths of a nm. Lines with the same group number are close enough
+// to blend into one peak when the spectral resolution is coarse.
+typedef struct {
+    double nm, sigma;         // wavelength and its uncertainty
+    float strength;           // rough relative height in a tri-phosphor lamp (blend weights)
+    int group;
+    bool hg;
+    const char *name;
+} wl_ref_t;
+
+static const wl_ref_t WL_REF[] = {
+    {404.656, 0.05, 0.5f, 0, true, "Hg 404.7"},
+    {435.833, 0.05, 1.0f, 0, true, "Hg 435.8"},
+    {487.7, 0.4, 0.5f, 0, false, "Tb 487.7"},
+    {542.4, 0.4, 0.7f, 1, false, "Tb 542.4"},
+    {546.074, 0.05, 1.0f, 1, true, "Hg 546.1"},
+    {576.960, 0.05, 0.4f, 2, true, "Hg 577.0"},
+    {579.066, 0.05, 0.45f, 2, true, "Hg 579.1"},
+    {611.6, 0.4, 1.0f, 0, false, "Eu 611.6"},
+};
+#define WL_NREF ((int)(sizeof(WL_REF) / sizeof(WL_REF[0])))
+#define WL_MIN_SCORE 10.0f      // row pair score that means emission lines
+#define WL_HYP_PEAKS 12         // strongest peaks tried as anchors
+#define WL_MEAS_NM 0.15         // assumed error of a measured line centre
+
+// A reference line as used in a fit: one line, or a blended pair.
+typedef struct {
+    double nm, sigma;
+    bool hg;                  // exact enough to count as a mercury line
+    char name[24];
+} wl_line_t;
+
+static void wl_single(int i, wl_line_t *l)
+{
+    l->nm = WL_REF[i].nm;
+    l->sigma = WL_REF[i].sigma;
+    l->hg = WL_REF[i].hg;
+    snprintf(l->name, sizeof(l->name), "%s", WL_REF[i].name);
+}
+
+// The members of a group blended into one line at their strength-weighted mean.
+static void wl_blend(int group, wl_line_t *l)
+{
+    double sw = 0, snm = 0, lo = 1e9, hi = 0, sig = 0;
+    int first = -1, last = -1;
+    for (int i = 0; i < WL_NREF; i++) {
+        if (WL_REF[i].group != group) {
+            continue;
+        }
+        sw += WL_REF[i].strength;
+        snm += WL_REF[i].strength * WL_REF[i].nm;
+        lo = fmin(lo, WL_REF[i].nm);
+        hi = fmax(hi, WL_REF[i].nm);
+        sig = fmax(sig, WL_REF[i].sigma);
+        first = first < 0 ? i : first;
+        last = i;
+    }
+    l->nm = snm / sw;
+    // The blend's peak depends on the lamp's line ratio and on the colour response.
+    l->sigma = sig + (hi - lo) / 4;
+    l->hg = false;   // not exact, even for two mercury lines
+    snprintf(l->name, sizeof(l->name), "%s + %s", WL_REF[first].name, WL_REF[last].name);
+}
+
+double cm_wl_nm(const cm_wl_t *w, double x)
+{
+    double t = (x - w->xc) / w->xs, v = 0;
+    for (int k = w->degree; k >= 0; k--) {
+        v = v * t + w->c[k];
+    }
+    return v;
+}
+
+static inline int same_colour_clamp(int i, int n)
+{
+    return i < 0 ? (i & 1) : i >= n ? n - 2 + (i & 1) : i;
+}
+
+int cm_wl_frame_spectrum(const uint16_t *raw, int stride, int ncols, int nrows, int x_first, int y_first,
+                         const cm_smile_t *smile, int black, int sat, float *work, float *spec, float *score,
+                         int *saturated)
+{
+    *score = 0;
+    *saturated = 0;
+    if (ncols > 0) {
+        memset(spec, 0, ncols * sizeof(float));
+    }
+    int np = nrows / 2;
+    if ((x_first | y_first | ncols) & 1 || ncols < 32 || np < 1) {
+        return 0;
+    }
+    float *w = work ? work : CM_ALLOC((size_t)np * ncols * sizeof(float));
+    float *ps = malloc(np * sizeof(float));
+    if (!w || !ps) {
+        if (!work) {
+            free(w);
+        }
+        free(ps);
+        return 0;
+    }
+    for (int p = 0; p < np; p++) {
+        float *o = w + (size_t)p * ncols;
+        bool satd = false;
+        for (int rr = 0; rr < 2 && !satd; rr++) {
+            int r = 2 * p + rr;
+            const uint16_t *row = raw + (size_t)r * stride;
+            for (int c = 0; c < ncols; c++) {
+                if (row[c] >= sat) {
+                    satd = true;
+                    break;
+                }
+            }
+            if (satd) {
+                break;
+            }
+            // Same resampling as the scan: out[c] = (1 - f) raw[c + 2n] + f raw[c + 2n + 2].
+            int n = 0;
+            float f = 0;
+            if (smile) {
+                double half = cm_smile_shift(smile, y_first + r) / 2;
+                n = (int)floor(half);
+                f = (float)(half - n);
+            }
+            for (int c = 0; c < ncols; c++) {
+                int i = same_colour_clamp(c + 2 * n, ncols), j = same_colour_clamp(c + 2 * n + 2, ncols);
+                float v = (1.0f - f) * row[i] + f * row[j] - black;
+                o[c] = rr ? o[c] + v : v;
+            }
+        }
+        if (satd) {
+            ps[p] = -1;
+            (*saturated)++;
+            continue;
+        }
+        // Peak score: height above the same-colour pixels 6 columns either side, in units of
+        // the rough shot noise. Absorption lines and smooth spectra score low.
+        float best = 0;
+        for (int c = 8; c < ncols - 8; c++) {
+            float h = o[c] - 0.5f * (o[c - 6] + o[c + 6]);
+            if (h > 0) {
+                float z = h / sqrtf(fmaxf(o[c], 0) + 64.0f);
+                best = z > best ? z : best;
+            }
+        }
+        ps[p] = best;
+        *score = best > *score ? best : *score;
+    }
+    int used = 0;
+    if (*score >= WL_MIN_SCORE) {
+        float thr = 0.5f * *score;
+        for (int p = 0; p < np; p++) {
+            if (ps[p] >= thr) {
+                const float *o = w + (size_t)p * ncols;
+                for (int c = 0; c < ncols; c++) {
+                    spec[c] += o[c];
+                }
+                used++;
+            }
+        }
+    }
+    if (!work) {
+        free(w);
+    }
+    free(ps);
+    return used;
+}
+
+int cm_wl_combine(const float *specs, const float *scores, int nframes, int ncols, float *out)
+{
+    memset(out, 0, ncols * sizeof(float));
+    float best = 0;
+    for (int f = 0; f < nframes; f++) {
+        best = scores[f] > best ? scores[f] : best;
+    }
+    if (best < WL_MIN_SCORE) {
+        return 0;
+    }
+    int used = 0;
+    for (int f = 0; f < nframes; f++) {
+        if (scores[f] >= 0.5f * best) {
+            const float *s = specs + (size_t)f * ncols;
+            for (int c = 0; c < ncols; c++) {
+                out[c] += s[c];
+            }
+            used++;
+        }
+    }
+    return used;
+}
+
+// Background under the lines: SNIP clipping, run on each colour (column parity) on its own.
+static void wl_background(const float *in, int n, float *out, float *tmp)
+{
+    const int half = n / 2, iters = 10;   // up to 20 columns either side
+    for (int q = 0; q < 2; q++) {
+        for (int k = 0; k < half; k++) {
+            out[2 * k + q] = in[2 * k + q];
+        }
+        for (int p = 1; p <= iters; p++) {
+            for (int k = 0; k < half; k++) {
+                float v = out[2 * k + q];
+                if (k - p >= 0 && k + p < half) {
+                    float a = 0.5f * (out[2 * (k - p) + q] + out[2 * (k + p) + q]);
+                    v = a < v ? a : v;
+                }
+                tmp[k] = v;
+            }
+            for (int k = 0; k < half; k++) {
+                out[2 * k + q] = tmp[k];
+            }
+        }
+    }
+}
+
+// A Gaussian line with its own height on even and odd columns (the two Bayer colours of a row).
+// b: the local background left under it on each colour (used only while fitting).
+typedef struct {
+    double mu, sig, a[2], b[2];
+    bool ok;
+} wl_gauss_t;
+
+static void wl_gauss_add(const wl_gauss_t *g, int n, float *m, float sign)
+{
+    if (!g->ok) {
+        return;
+    }
+    int lo = (int)floor(g->mu - 6 * g->sig), hi = (int)ceil(g->mu + 6 * g->sig);
+    lo = lo < 0 ? 0 : lo;
+    hi = hi > n - 1 ? n - 1 : hi;
+    for (int c = lo; c <= hi; c++) {
+        double d = (c - g->mu) / g->sig;
+        m[c] += sign * (float)(g->a[c & 1] * exp(-0.5 * d * d));
+    }
+}
+
+static double wl_gauss_sse(const float *y, int lo, int hi, const wl_gauss_t *g)
+{
+    double s = 0;
+    for (int c = lo; c <= hi; c++) {
+        double d = (c - g->mu) / g->sig, e = y[c] - g->a[c & 1] * exp(-0.5 * d * d) - g->b[c & 1];
+        s += e * e;
+    }
+    return s;
+}
+
+// Levenberg-Marquardt fit of one line plus a flat background on each colour to y (the spectrum
+// with the other lines taken out).
+static void wl_gauss_fit(const float *y, int n, wl_gauss_t *g, double mu0)
+{
+    enum { NP = 6 };   // a0 a1 b0 b1 mu sig
+    g->b[0] = g->b[1] = 0;
+    for (int round = 0; round < 2; round++) {
+        double hw = fmax(6.0, 3.5 * g->sig);
+        int lo = (int)floor(g->mu - hw), hi = (int)ceil(g->mu + hw);
+        lo = lo < 0 ? 0 : lo;
+        hi = hi > n - 1 ? n - 1 : hi;
+        if (hi - lo < 8) {
+            g->ok = false;
+            return;
+        }
+        double lambda = 1e-3, sse = wl_gauss_sse(y, lo, hi, g);
+        for (int it = 0; it < 40; it++) {
+            double A[NP * NP] = {0}, b[NP] = {0};
+            for (int c = lo; c <= hi; c++) {
+                int q = c & 1;
+                double d = (c - g->mu) / g->sig, e = exp(-0.5 * d * d), amp = g->a[q];
+                double J[NP] = {q ? 0 : e, q ? e : 0, q ? 0 : 1, q ? 1 : 0, amp * e * d / g->sig,
+                                amp * e * d * d / g->sig};
+                double r = y[c] - amp * e - g->b[q];
+                for (int i = 0; i < NP; i++) {
+                    b[i] += J[i] * r;
+                    for (int k = 0; k < NP; k++) {
+                        A[i * NP + k] += J[i] * J[k];
+                    }
+                }
+            }
+            bool improved = false, converged = false;
+            for (int tries = 0; tries < 8 && !improved; tries++) {
+                double M[NP * NP], s[NP];
+                memcpy(M, A, sizeof(M));
+                memcpy(s, b, sizeof(s));
+                for (int i = 0; i < NP; i++) {
+                    M[i * NP + i] = A[i * NP + i] * (1 + lambda) + 1e-9;
+                }
+                if (!solve(M, s, NP)) {
+                    lambda *= 10;
+                    continue;
+                }
+                wl_gauss_t t = *g;
+                t.a[0] += s[0];
+                t.a[1] += s[1];
+                t.b[0] += s[2];
+                t.b[1] += s[3];
+                t.mu += fmax(-1.0, fmin(1.0, s[4]));
+                t.sig = fmax(0.35, fmin(15.0, t.sig + fmax(-0.5 * t.sig, fmin(t.sig, s[5]))));
+                double e2 = wl_gauss_sse(y, lo, hi, &t);
+                if (e2 <= sse) {
+                    converged = sse - e2 <= 1e-8 * sse;
+                    *g = t;
+                    sse = e2;
+                    lambda = fmax(lambda / 3, 1e-6);
+                    improved = true;
+                } else {
+                    lambda *= 4;
+                }
+            }
+            if (!improved || converged) {
+                break;
+            }
+        }
+    }
+    g->ok = g->a[0] + g->a[1] > 0 && fabs(g->mu - mu0) <= 4 && g->sig > 0.4 && g->sig < 12 && g->mu > 2 &&
+            g->mu < n - 3;
+}
+
+// A detected line: what the caller sees, and the fitted model kept for taking it out.
+typedef struct {
+    cm_wl_peak_t p;
+    wl_gauss_t g;
+} wl_found_t;
+
+static int cmp_found_desc(const void *a, const void *b)
+{
+    float x = ((const wl_found_t *)a)->p.height, y = ((const wl_found_t *)b)->p.height;
+    return x > y ? -1 : x < y;
+}
+
+// Emission lines in spec. The background is removed colour by colour (r gets the result);
+// candidates are the maxima of the two-colour sum, each then fitted with the others taken out.
+// Peaks come back strongest first, x in strip columns. *noise: noise of a two-column sum.
+static int wl_find_peaks(const float *spec, int n, wl_found_t *fd, int maxpk, float *r, float *noise)
+{
+    float *bg = malloc(n * sizeof(float)), *tmp = malloc(n * sizeof(float));
+    float *t = malloc(n * sizeof(float)), *m = malloc(n * sizeof(float)), *d = malloc(n * sizeof(float));
+    double *mu0 = calloc(maxpk, sizeof(double));
+    int nc = 0, np = 0;
+    *noise = 1;
+    if (!bg || !tmp || !t || !m || !d || !mu0) {
+        goto done;
+    }
+    wl_background(spec, n, bg, tmp);
+    for (int c = 0; c < n; c++) {
+        r[c] = spec[c] - bg[c];
+    }
+    for (int c = 0; c < n - 1; c++) {
+        t[c] = r[c] + r[c + 1];
+    }
+    t[n - 1] = t[n - 2];
+    int nd = 0;
+    for (int c = 0; c + 2 < n - 1; c++) {
+        d[nd++] = fabsf(t[c] - t[c + 2]);
+    }
+    float sigma = fmaxf(1.4826f * median(d, nd) / sqrtf(2.0f), 1e-3f);
+    *noise = sigma;
+    // Candidates: local maxima of t well above the noise (2 columns either side, so lines
+    // 3 columns apart still come out as two).
+    for (int c = 4; c < n - 6; c++) {
+        bool top = t[c] > 6 * sigma;
+        for (int k = 1; k <= 2 && top; k++) {
+            top = t[c] > t[c - k] && t[c] >= t[c + k];
+        }
+        if (!top) {
+            continue;
+        }
+        wl_found_t f = {.p = {.x = c + 0.5f + (float)parabola(t[c - 1], t[c], t[c + 1]), .height = t[c]}};
+        if (nc < maxpk) {
+            fd[nc++] = f;
+        } else if (f.p.height > fd[maxpk - 1].p.height) {
+            fd[maxpk - 1] = f;
+        } else {
+            continue;
+        }
+        qsort(fd, nc, sizeof(*fd), cmp_found_desc);
+    }
+    for (int k = 0; k < nc; k++) {
+        double a = fd[k].p.height / 2;
+        fd[k].g = (wl_gauss_t){.mu = fd[k].p.x, .sig = 1.5, .a = {a, a}, .ok = false};
+        mu0[k] = fd[k].p.x;
+    }
+    // Strongest first, each with the lines fitted so far taken out; then twice more with all others out.
+    for (int pass = 0; pass < 3; pass++) {
+        for (int k = 0; k < nc; k++) {
+            if (pass > 0 && !fd[k].g.ok) {
+                continue;
+            }
+            memcpy(m, r, n * sizeof(float));
+            for (int j = 0; j < nc; j++) {
+                if (j != k && (pass > 0 || j < k)) {
+                    wl_gauss_add(&fd[j].g, n, m, -1);
+                }
+            }
+            fd[k].g.ok = true;
+            wl_gauss_fit(m, n, &fd[k].g, mu0[k]);
+        }
+    }
+    for (int k = 0; k < nc; k++) {
+        const wl_gauss_t *g = &fd[k].g;
+        if (!g->ok) {
+            continue;
+        }
+        double h = g->a[0] + g->a[1];
+        wl_found_t f = {.p = {.x = (float)g->mu, .height = (float)h, .fwhm_px = (float)(2.3548 * g->sig),
+                              .snr = (float)(h / sigma), .line = -1},
+                        .g = *g};
+        if (f.p.snr < 6) {
+            continue;
+        }
+        // Two candidates that settled on the same line: keep the stronger.
+        bool dup = false;
+        for (int j = 0; j < np; j++) {
+            if (fabsf(fd[j].p.x - f.p.x) < 1.0f) {
+                dup = true;
+                if (f.p.height > fd[j].p.height) {
+                    fd[j] = f;
+                }
+            }
+        }
+        if (!dup) {
+            fd[np++] = f;   // np <= k: only entries already read are overwritten
+        }
+    }
+    qsort(fd, np, sizeof(*fd), cmp_found_desc);
+done:
+    free(bg);
+    free(tmp);
+    free(t);
+    free(m);
+    free(d);
+    free(mu0);
+    return np;
+}
+
+// Least-squares heights of two lines (centres mu and mu + sep, common width sig) and a flat
+// background, on each colour. Returns the residual; amp[member * 2 + parity].
+static double wl_pair_ls(const float *y, int lo, int hi, double mu, double sep, double sig, double amp[4])
+{
+    double A[2][9] = {{0}}, b[2][3] = {{0}};   // per parity: normal equations over (g0, g1, 1)
+    for (int c = lo; c <= hi; c++) {
+        double d0 = (c - mu) / sig, d1 = (c - mu - sep) / sig;
+        double v[3] = {exp(-0.5 * d0 * d0), exp(-0.5 * d1 * d1), 1};
+        int q = c & 1;
+        for (int i = 0; i < 3; i++) {
+            b[q][i] += v[i] * y[c];
+            for (int k = 0; k < 3; k++) {
+                A[q][i * 3 + k] += v[i] * v[k];
+            }
+        }
+    }
+    // Heights may not go negative (that would let the pair slide): if the full solve gives a
+    // negative one, the better of the two single-line fits is used.
+    double off[2];
+    for (int q = 0; q < 2; q++) {
+        double M[9], s[3];
+        memcpy(M, A[q], sizeof(M));
+        memcpy(s, b[q], sizeof(s));
+        M[0] += 1e-9;
+        M[4] += 1e-9;
+        if (!solve(M, s, 3)) {
+            s[0] = s[1] = s[2] = 0;
+        }
+        if (s[0] < 0 || s[1] < 0) {
+            // y'y is the same for both, so compare the explained sum of squares s'b.
+            double best = -DBL_MAX;
+            for (int m = 0; m < 2; m++) {
+                double N[4] = {A[q][m * 4] + 1e-9, A[q][m * 3 + 2], A[q][m * 3 + 2], A[q][8]};
+                double t[2] = {b[q][m], b[q][2]};
+                if (!solve(N, t, 2) || t[0] < 0) {
+                    continue;
+                }
+                double expl = t[0] * b[q][m] + t[1] * b[q][2];
+                if (expl > best) {
+                    best = expl;
+                    s[m] = t[0];
+                    s[1 - m] = 0;
+                    s[2] = t[1];
+                }
+            }
+            if (best == -DBL_MAX) {
+                s[0] = s[1] = 0;
+                s[2] = A[q][8] > 0 ? b[q][2] / A[q][8] : 0;
+            }
+        }
+        amp[0 * 2 + q] = s[0];
+        amp[1 * 2 + q] = s[1];
+        off[q] = s[2];
+    }
+    double sse = 0;
+    for (int c = lo; c <= hi; c++) {
+        double d0 = (c - mu) / sig, d1 = (c - mu - sep) / sig;
+        int q = c & 1;
+        double e = y[c] - amp[q] * exp(-0.5 * d0 * d0) - amp[2 + q] * exp(-0.5 * d1 * d1) - off[q];
+        sse += e * e;
+    }
+    return sse;
+}
+
+// Fits a close pair of lines as one model: the first at mu, the second sep columns from it,
+// with a common width near sig (from the single lines; focus varies it a little).
+// Searches mu within +-3 columns of mu_guess.
+static bool wl_pair_fit(const float *y, int n, double mu_guess, double sep, double sig, double *mu, double amp[4])
+{
+    double a = fmin(0, sep), b = fmax(0, sep);
+    int lo = (int)floor(mu_guess + a - 3 - 4 * sig), hi = (int)ceil(mu_guess + b + 3 + 4 * sig);
+    if (lo < 0 || hi > n - 1) {
+        return false;
+    }
+    enum { STEPS = 60, WIDTHS = 7 };
+    double sse[2 * STEPS + 1], best = DBL_MAX, bsig = sig;
+    int bk = 0;
+    for (int w = 0; w < WIDTHS; w++) {
+        double sg = sig * (0.85 + 0.05 * w);   // 0.85 .. 1.15 times
+        for (int k = -STEPS; k <= STEPS; k++) {
+            double e = wl_pair_ls(y, lo, hi, mu_guess + 0.05 * k, sep, sg, amp);
+            if (e < best) {
+                best = e;
+                bk = k;
+                bsig = sg;
+            }
+        }
+    }
+    if (bk == -STEPS || bk == STEPS) {
+        return false;
+    }
+    for (int k = bk - 1; k <= bk + 1; k++) {
+        sse[k + STEPS] = wl_pair_ls(y, lo, hi, mu_guess + 0.05 * k, sep, bsig, amp);
+    }
+    double l = sse[bk + STEPS - 1], c = sse[bk + STEPS], r = sse[bk + STEPS + 1], den = l - 2 * c + r;
+    double off = den > 0 ? 0.5 * (l - r) / den : 0;
+    *mu = mu_guess + 0.05 * (bk + fmax(-0.5, fmin(0.5, off)));
+    wl_pair_ls(y, lo, hi, *mu, sep, bsig, amp);
+    return true;
+}
+
+typedef struct {
+    double x;                 // measured raw column
+    int peak;                 // detected peak it came from, -1 = none
+    wl_line_t line;
+    double w;
+    bool used;
+} wl_match_t;
+
+static int wl_fit_poly(cm_wl_t *out, const wl_match_t *mt, int nm, int degree)
+{
+    double t[CM_WL_MAX_LINES], v[CM_WL_MAX_LINES], wt[CM_WL_MAX_LINES];
+    int used = 0;
+    for (int i = 0; i < nm; i++) {
+        t[i] = (mt[i].x - out->xc) / out->xs;
+        v[i] = mt[i].line.nm;
+        wt[i] = mt[i].used ? mt[i].w : 0;
+        used += mt[i].used;
+    }
+    out->degree = degree;
+    memset(out->c, 0, sizeof(out->c));
+    if (used < degree + 1 || !poly_fit(t, v, wt, nm, degree, out->c)) {
+        return -1;
+    }
+    return used;
+}
+
+// Raw column where the map gives nm (Newton from the linear part).
+static double wl_inverse(const cm_wl_t *w, double nm)
+{
+    double x = w->xc + (nm - w->c[0]) * w->xs / w->c[1];
+    for (int i = 0; i < 4; i++) {
+        double d = (cm_wl_nm(w, x + 0.5) - cm_wl_nm(w, x - 0.5));
+        if (d == 0) {
+            break;
+        }
+        x -= (cm_wl_nm(w, x) - nm) / d;
+    }
+    return x;
+}
+
+int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double prior_x, double prior_nm_per_px,
+              int degree, cm_wl_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (ncols < 64 || prior_nm_per_px == 0 || degree < 1 || degree > CM_WL_MAX_DEGREE) {
+        set_err(out->error, sizeof(out->error), "bad wavelength arguments");
+        return -1;
+    }
+    out->xc = x_first + ncols / 2.0;
+    out->xs = ncols / 2.0;
+    float *r = malloc(ncols * sizeof(float)), *y = malloc(ncols * sizeof(float));
+    wl_found_t *fd = malloc(CM_WL_MAX_PEAKS * sizeof(wl_found_t));
+    if (!r || !y || !fd) {
+        free(r);
+        free(y);
+        free(fd);
+        set_err(out->error, sizeof(out->error), "out of memory");
+        return -1;
+    }
+    float noise = 1;
+    int np = wl_find_peaks(spec, ncols, fd, CM_WL_MAX_PEAKS, r, &noise);
+    cm_wl_peak_t *pk = out->peaks;
+    for (int i = 0; i < np; i++) {
+        pk[i] = fd[i].p;
+        pk[i].x += x_first;
+    }
+    out->npeaks = np;
+    int rc = -1;
+    if (np < 3) {
+        snprintf(out->error, sizeof(out->error),
+                 "found %d emission line%s; is a fluorescent lamp in view and bright enough?", np, np == 1 ? "" : "s");
+        goto done;
+    }
+
+    // 1. Coarse match: two peaks on two anchor lines (close pairs merged) give a linear map;
+    //    keep the one that puts the most anchors on peaks.
+    wl_line_t anchor[WL_NREF];
+    int na = 0;
+    for (int i = 0; i < WL_NREF; i++) {
+        if (WL_REF[i].group == 0) {
+            wl_single(i, &anchor[na++]);
+        } else if (i == 0 || WL_REF[i - 1].group != WL_REF[i].group) {
+            wl_blend(WL_REF[i].group, &anchor[na++]);
+        }
+    }
+    const double pd = fabs(prior_nm_per_px), xmid = out->xc;
+    const double prior_mid = prior_nm + prior_nm_per_px * (xmid - prior_x);
+    int top = np < WL_HYP_PEAKS ? np : WL_HYP_PEAKS;
+    double best = -1, b_nm0 = 0, b_disp = 0, b_x0 = 0;
+    for (int i = 0; i < top; i++) {
+        for (int j = 0; j < top; j++) {
+            if (i == j || fabsf(pk[i].x - pk[j].x) < 4) {
+                continue;
+            }
+            for (int a = 0; a < na; a++) {
+                for (int b = a + 1; b < na; b++) {
+                    double disp = (anchor[b].nm - anchor[a].nm) / (pk[j].x - pk[i].x);
+                    if (fabs(disp) < 0.7 * pd || fabs(disp) > 1.3 * pd) {
+                        continue;
+                    }
+                    double off = anchor[a].nm + disp * (xmid - pk[i].x) - prior_mid;
+                    if (fabs(off) > 80) {
+                        continue;
+                    }
+                    double tol = fmax(1.5, 1.5 * fabs(disp)), score = 0;
+                    for (int k = 0; k < na; k++) {
+                        double dmin = tol;
+                        for (int p = 0; p < np; p++) {
+                            double dd = fabs(anchor[k].nm - (anchor[a].nm + disp * (pk[p].x - pk[i].x)));
+                            dmin = dd < dmin ? dd : dmin;
+                        }
+                        if (dmin < tol) {
+                            score += (anchor[k].sigma < 0.3 ? 1.0 : 0.7) * (1 - 0.5 * dmin / tol);
+                        }
+                    }
+                    score -= 1e-3 * fabs(off) / 80 + 1e-3 * fabs(fabs(disp) / pd - 1);
+                    if (score > best) {
+                        best = score;
+                        b_nm0 = anchor[a].nm;
+                        b_x0 = pk[i].x;
+                        b_disp = disp;
+                    }
+                }
+            }
+        }
+    }
+    if (best < 2.2) {
+        snprintf(out->error, sizeof(out->error), "%d peaks found, but not a fluorescent lamp's lines (mercury 436, 546 nm)",
+                 np);
+        goto done;
+    }
+    out->degree = 1;
+    out->c[0] = b_nm0 + b_disp * (out->xc - b_x0);
+    out->c[1] = b_disp * out->xs;
+
+    // 2. Fine match, repeated until the matches settle: each single line to its nearest peak;
+    //    each close pair fitted as two lines a known distance apart (so a mercury line keeps its
+    //    exact wavelength even when it blends with a phosphor line); weighted polynomial fit;
+    //    outliers out.
+    float fw[CM_WL_MAX_PEAKS];
+    for (int i = 0; i < np; i++) {
+        fw[i] = pk[i].fwhm_px;
+    }
+    double line_sig = median(fw, np) / 2.3548;   // instrument line width (refined below)
+    wl_match_t mt[CM_WL_MAX_LINES];
+    int nm = 0, used = 0;
+    double rms = 0;
+    for (int it = 0; it < 8; it++) {
+        double disp = fabs(out->c[1] / out->xs);
+        double tol = it == 0 ? fmax(1.5, 1.5 * disp) : fmax(fmax(1.0, 1.2 * disp), 4 * rms);
+        wl_match_t nmt[CM_WL_MAX_LINES];
+        int nn = 0;
+        for (int i = 0; i < WL_NREF && nn < CM_WL_MAX_LINES; i++) {
+            int gidx = WL_REF[i].group;
+            if (gidx == 0) {
+                int p = -1;
+                double dmin = tol;
+                for (int q = 0; q < np; q++) {
+                    double dd = fabs(cm_wl_nm(out, pk[q].x) - WL_REF[i].nm);
+                    if (dd < dmin) {
+                        dmin = dd;
+                        p = q;
+                    }
+                }
+                if (p >= 0) {
+                    nmt[nn] = (wl_match_t){.x = pk[p].x, .peak = p, .used = true};
+                    wl_single(i, &nmt[nn++].line);
+                }
+                continue;
+            }
+            if (i > 0 && WL_REF[i - 1].group == gidx) {
+                continue;   // handled with the first member
+            }
+            const int m0 = i, m1 = i + 1;   // groups are pairs, listed together
+            double x0 = wl_inverse(out, WL_REF[m0].nm), x1 = wl_inverse(out, WL_REF[m1].nm);
+            double sep = x1 - x0, lo = fmin(x0, x1), hi = fmax(x0, x1);
+            // The spectrum with every other line taken out.
+            memcpy(y, r, ncols * sizeof(float));
+            for (int q = 0; q < np; q++) {
+                double gx = fd[q].g.mu + x_first;
+                if (gx < lo - 2.5 * line_sig - 2 || gx > hi + 2.5 * line_sig + 2) {
+                    wl_gauss_add(&fd[q].g, ncols, y, -1);
+                }
+            }
+            if (fabs(sep) < 1.5 * line_sig) {
+                // Too close to split: the peak is matched to the pair's weighted mean.
+                wl_line_t bl;
+                wl_blend(gidx, &bl);
+                int p = -1;
+                double dmin = tol + bl.sigma;
+                for (int q = 0; q < np; q++) {
+                    double dd = fabs(cm_wl_nm(out, pk[q].x) - bl.nm);
+                    if (dd < dmin) {
+                        dmin = dd;
+                        p = q;
+                    }
+                }
+                if (p >= 0) {
+                    nmt[nn++] = (wl_match_t){.x = pk[p].x, .peak = p, .line = bl, .used = true};
+                }
+                continue;
+            }
+            double mu, amp[4];
+            if (!wl_pair_fit(y, ncols, x0 - x_first, sep, line_sig, &mu, amp)) {
+                continue;
+            }
+            mu += x_first;
+            if (fabs(mu - x0) * disp > tol) {
+                continue;
+            }
+            double h0 = amp[0] + amp[1], h1 = amp[2] + amp[3];
+            bool s0 = h0 > 6 * noise, s1 = h1 > 6 * noise;
+            // One entry per pair (the two positions come from one fit): the mercury member if it is
+            // there, otherwise the stronger.
+            int m = -1;
+            if (s0 && s1) {
+                m = WL_REF[m0].hg != WL_REF[m1].hg ? (WL_REF[m0].hg ? m0 : m1) : (h0 >= h1 ? m0 : m1);
+            } else if (s0 || s1) {
+                m = s0 ? m0 : m1;
+            }
+            if (m < 0) {
+                continue;
+            }
+            double xm = m == m0 ? mu : mu + sep;
+            int p = -1;
+            for (int q = 0; q < np; q++) {
+                if (fabs(pk[q].x - xm) < 2.0 && (p < 0 || fabs(pk[q].x - xm) < fabs(pk[p].x - xm))) {
+                    p = q;
+                }
+            }
+            nmt[nn] = (wl_match_t){.x = xm, .peak = p, .used = true};
+            wl_single(m, &nmt[nn].line);
+            // A phosphor line's position error carries over to the mercury line through the
+            // pair fit when both are strong.
+            if (s0 && s1) {
+                nmt[nn].line.sigma = fmax(nmt[nn].line.sigma, 0.1);
+            }
+            nn++;
+        }
+        // A peak may serve only one line: keep the closer match.
+        for (int a = 0; a < nn; a++) {
+            for (int b = a + 1; b < nn; b++) {
+                if (nmt[a].used && nmt[b].used && nmt[a].peak >= 0 && nmt[a].peak == nmt[b].peak) {
+                    double da = fabs(cm_wl_nm(out, nmt[a].x) - nmt[a].line.nm);
+                    double db = fabs(cm_wl_nm(out, nmt[b].x) - nmt[b].line.nm);
+                    (da <= db ? &nmt[b] : &nmt[a])->used = false;
+                }
+            }
+        }
+        int k = 0;
+        for (int a = 0; a < nn; a++) {
+            if (nmt[a].used) {
+                nmt[k] = nmt[a];
+                nmt[k].w = 1.0 / (nmt[k].line.sigma * nmt[k].line.sigma + WL_MEAS_NM * WL_MEAS_NM);
+                k++;
+            }
+        }
+        nn = k;
+        bool same = nn == nm;
+        for (int a = 0; a < nn && same; a++) {
+            same = fabs(nmt[a].x - mt[a].x) < 0.01 && nmt[a].line.nm == mt[a].line.nm;
+        }
+        if (it > 0 && same) {
+            break;
+        }
+        memcpy(mt, nmt, sizeof(wl_match_t) * nn);
+        nm = nn;
+        if (nm < 3) {
+            break;
+        }
+        // Line width from the single lines that matched.
+        int nf = 0;
+        for (int a = 0; a < nm; a++) {
+            if (mt[a].peak >= 0 && WL_REF[0].group == 0) {
+                bool single = true;
+                for (int q = 0; q < WL_NREF; q++) {
+                    if (WL_REF[q].group && fabs(WL_REF[q].nm - mt[a].line.nm) < 0.01) {
+                        single = false;
+                    }
+                }
+                if (single) {
+                    fw[nf++] = pk[mt[a].peak].fwhm_px;
+                }
+            }
+        }
+        if (nf >= 2) {
+            line_sig = median(fw, nf) / 2.3548;
+        }
+        int deg = nm >= 4 && degree >= 2 ? (degree < nm - 2 ? degree : nm - 2) : 1;
+        // Outliers: drop the worst line while it is far off its expected error.
+        for (;;) {
+            used = wl_fit_poly(out, mt, nm, deg);
+            if (used < 0) {
+                break;
+            }
+            int worst = -1;
+            double wz = 0;
+            for (int a = 0; a < nm; a++) {
+                if (!mt[a].used) {
+                    continue;
+                }
+                double res = cm_wl_nm(out, mt[a].x) - mt[a].line.nm;
+                double z = fabs(res) / sqrt(mt[a].line.sigma * mt[a].line.sigma + 0.25);
+                if (z > wz && fabs(res) > 0.6) {
+                    wz = z;
+                    worst = a;
+                }
+            }
+            if (worst < 0 || wz < 3 || used <= deg + 2) {
+                break;
+            }
+            mt[worst].used = false;
+            if (deg > 1 && used - 1 < deg + 2) {
+                deg = 1;
+            }
+        }
+        if (used < 0) {
+            break;
+        }
+        double ss = 0;
+        for (int a = 0; a < nm; a++) {
+            if (mt[a].used) {
+                double res = cm_wl_nm(out, mt[a].x) - mt[a].line.nm;
+                ss += res * res;
+            }
+        }
+        rms = sqrt(ss / used);
+    }
+    if (nm < 3 || used < 3) {
+        snprintf(out->error, sizeof(out->error), "only %d lamp lines matched; need 3 (mercury 436 and 546 nm at least)",
+                 used < 0 || used > nm ? nm : used);
+        goto done;
+    }
+
+    // Results.
+    out->rms_nm = rms;
+    out->nm_per_px = out->c[1] / out->xs;
+    out->nlines = nm;
+    out->hg_lines = 0;
+    int nfw = 0;
+    for (int a = 0; a < nm; a++) {
+        cm_wl_line_t *l = &out->lines[a];
+        l->nm = (float)mt[a].line.nm;
+        l->x = (float)mt[a].x;
+        l->resid_nm = (float)(cm_wl_nm(out, mt[a].x) - mt[a].line.nm);
+        l->weight = mt[a].used ? (float)mt[a].w : 0;
+        snprintf(l->name, sizeof(l->name), "%s", mt[a].line.name);
+        if (mt[a].used) {
+            out->hg_lines += mt[a].line.hg;
+            if (mt[a].peak >= 0) {
+                pk[mt[a].peak].line = a;
+            }
+        }
+    }
+    for (int a = 0; a < nm; a++) {
+        if (mt[a].used && mt[a].peak >= 0) {
+            fw[nfw++] = pk[mt[a].peak].fwhm_px;
+        }
+    }
+    out->fwhm_nm = (nfw ? median(fw, nfw) : 2.3548 * line_sig) * fabs(out->nm_per_px);
+    // The map must not fold back over the strip.
+    double d0 = cm_wl_nm(out, x_first + 1) - cm_wl_nm(out, x_first);
+    double d1 = cm_wl_nm(out, x_first + ncols - 1) - cm_wl_nm(out, x_first + ncols - 2);
+    if (d0 * d1 <= 0) {
+        set_err(out->error, sizeof(out->error), "the wavelength fit folds back; matched lines are wrong");
+        goto done;
+    }
+    if (out->hg_lines < 2) {
+        snprintf(out->error, sizeof(out->error),
+                 "only %d mercury line%s matched; the fit needs two (is it a fluorescent lamp?)", out->hg_lines,
+                 out->hg_lines == 1 ? "" : "s");
+        goto done;
+    }
+    if (rms > 1.0) {
+        snprintf(out->error, sizeof(out->error), "lines fit poorly (%.2f nm rms); check the lamp and the smile", rms);
+        goto done;
+    }
+    rc = 0;
+done:
+    free(r);
+    free(y);
+    free(fd);
+    return rc;
+}

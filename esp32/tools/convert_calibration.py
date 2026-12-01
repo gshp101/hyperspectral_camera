@@ -61,6 +61,8 @@ def convert(pkl_path):
             print('warning: hsiInfo window is not even; window not set')
         if 'wavelengths' in hsi:
             out['wavelengths_nm'] = plain(np.asarray(hsi['wavelengths']))
+            # One per column of the Pi's (unpadded) window: the first is column ul[0].
+            out['wavelengths_first_column'] = int(np.asarray(hsi['ul']).astype(int)[0])
         for k in ('fov', 'centerFov', 'nWavelengths'):
             if k in hsi:
                 out[k] = plain(hsi[k])

@@ -59,12 +59,20 @@
   <p><b>3. Smile.</b> Slit and grating in. Point at a broadband source that fills the slit: daylight
   (a white card in sun, or the sky) is best, because its absorption lines give sharp features.
   A halogen lamp also works. One shot measures how far the spectrum shifts on each row.</p>
-  <button id="calSmile">Take smile shot</button><br>
+  <button id="calSmile">Take smile shot</button>
+  <p><b>4. Wavelength.</b> Slit and grating in, after the smile. Put a fluorescent lamp (a tube or
+  an energy-saving bulb, switched on) in the scene and scan across it. The scanner finds the lamp's
+  mercury lines (405, 436, 546, 577 nm) and phosphor lines (488, 543, 612 nm) and works out the
+  wavelength of every column. A sweep of 0 holds still: point the slit straight at the lamp.</p>
+  <label for="calWlAngle">Sweep (°)</label> <input id="calWlAngle" type="number" value="30" min="0" max="90">
+  <button id="calWl">Scan fluorescent lamp</button> <button id="calCancel">Cancel</button>
+  <progress id="calProgress" value="0" max="1" style="width:100%;display:none"></progress><br>
   <label for="calExposure">Exposure (µs)</label> <input id="calExposure" type="number" value="0" min="0" max="1000000">
   (0 = automatic)<br>
   Clear: <button class="calClear" data-what="registration">registration</button>
   <button class="calClear" data-what="slit">slit</button>
   <button class="calClear" data-what="smile">smile</button>
+  <button class="calClear" data-what="wavelength">wavelength</button>
   <div id="calStatus">idle</div>
 </fieldset>
 
@@ -251,15 +259,25 @@ async function refreshCalSteps() {
     const r = await fetch('/api/calibrate/status');
     const st = await r.json();
     const smile = cal && cal.smile ? `\nsmile: up to ${cal.smile.max_abs_px} px (${cal.smile.time})` : '';
+    const wl = cal && cal.wavelength
+      ? `\nwavelength: ${cal.wavelength.window_nm[0].toFixed(1)}-${cal.wavelength.window_nm[1].toFixed(1)} nm, ` +
+        `${cal.wavelength.lines} lines, ${cal.wavelength.rms_nm} nm rms (${cal.wavelength.time})` : '';
+    const scanning = st.step === 'wavelength' && st.state === 'capturing' && st.frames_expected > 0;
+    const p = document.getElementById('calProgress');
+    p.style.display = scanning ? '' : 'none';
+    p.max = Math.max(st.frames_expected, 1);
+    p.value = st.frames;
     document.getElementById('calStatus').textContent =
-      `${st.step}: ${st.state}` + (st.exposure_us ? `, exposure ${st.exposure_us} µs` : '') +
-      (st.message ? `\n${st.message}` : '') + smile;
+      `${st.step}: ${st.state}` + (scanning ? ` (frame ${st.frames} of ${st.frames_expected})` : '') +
+      (st.exposure_us ? `, exposure ${st.exposure_us} µs` : '') +
+      (st.message ? `\n${st.message}` : '') + smile + wl;
     if (st.state !== lastCalState && ['done', 'failed'].includes(st.state)) { loadCalibration(); refreshFiles(); }
     lastCalState = st.state;
   } catch (e) { document.getElementById('calStatus').textContent = 'unreachable'; }
 }
 async function calStart(step) {
   const q = new URLSearchParams({step, exposure: document.getElementById('calExposure').value});
+  if (step === 'wavelength') q.set('angle', document.getElementById('calWlAngle').value);
   const r = await fetch('/api/calibrate/start?' + q, {method: 'POST'});
   if (!r.ok) alert((await r.json()).error);
   refreshCalSteps();
@@ -275,6 +293,8 @@ async function calPost(url) {
 document.getElementById('calReg').onclick = () => calStart('registration');
 document.getElementById('calSlit').onclick = () => calStart('slit');
 document.getElementById('calSmile').onclick = () => calStart('smile');
+document.getElementById('calWl').onclick = () => calStart('wavelength');
+document.getElementById('calCancel').onclick = () => fetch('/api/calibrate/cancel', {method: 'POST'});
 document.getElementById('slitSet').onclick = () =>
   calPost('/api/calibrate/slit?x=' + encodeURIComponent(document.getElementById('slitX').value));
 for (const b of document.querySelectorAll('.calClear'))

@@ -38,6 +38,19 @@ typedef struct {
     char time[24];
 } cal_smile_t;
 
+// Wavelength scan (fluorescent lamp in the scene, slit and grating in): wavelength of each raw
+// column, for rows with the smile taken out (the smile's reference rows).
+typedef struct {
+    bool valid;
+    cm_wl_t fit;
+    bool smile_applied;               // the smile was taken out before the lines were measured
+    uint16_t x0, x1, y0, y1;          // strip it was measured on
+    uint16_t frames, frames_used;
+    float angle_deg;
+    uint32_t exposure_us;             // exposure of the best frame
+    char time[24];
+} cal_wavelength_t;
+
 typedef struct {
     bool loaded;                 // true when calibration.json was read
     char source[64];             // pickle the JSON was converted from
@@ -48,6 +61,11 @@ typedef struct {
     cal_registration_t reg;
     cal_slit_t slit;
     cal_smile_t smile;
+    cal_wavelength_t wl;
+    // Wavelength list carried over from the Pi pickle ("wavelengths_nm"), as a line: nm at
+    // column pi_wl_x0 plus pi_wl_step per column. pi_wl_n = 0 when the file had none.
+    int pi_wl_n;
+    double pi_wl_x0, pi_wl_nm0, pi_wl_step;
 } calibration_t;
 
 esp_err_t calibration_load(void);              // call after storage_init; never fails hard
@@ -61,7 +79,8 @@ esp_err_t calibration_set_offset_at(int col, int row);
 esp_err_t calibration_save_registration(const cal_registration_t *reg);
 esp_err_t calibration_save_slit(const cal_slit_t *slit);
 esp_err_t calibration_save_smile(const cal_smile_t *smile);
-// what = "registration", "slit" or "smile". The slit goes back to the frame centre.
+esp_err_t calibration_save_wavelength(const cal_wavelength_t *wl);
+// what = "registration", "slit", "smile" or "wavelength". The slit goes back to the frame centre.
 esp_err_t calibration_clear(const char *what);
 
 // Raw column of the slit at raw row y.
@@ -69,3 +88,6 @@ double calibration_slit_x(double y);
 // Webcam pixel that sees the same point as raw row y of the hyperspectral frame.
 // False if there is no registration.
 bool calibration_webcam_point(double y, double *col, double *row);
+// Best guess of the wavelength map before a wavelength scan, as nm at column x0 plus nm_per_px
+// per column: the last wavelength fit, else the Pi's list, else the Pi's numbers.
+void calibration_wavelength_prior(double *x0, double *nm0, double *nm_per_px);

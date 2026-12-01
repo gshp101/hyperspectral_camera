@@ -1182,15 +1182,20 @@ double cm_wl_nm(const cm_wl_t *w, double x)
     return v;
 }
 
-static inline int same_colour_clamp(int i, int n)
+// Off the strip: the nearest pixel of the same colour (cfa 2) or the nearest pixel (cfa 1).
+static inline int same_colour_clamp(int i, int n, int cfa)
 {
+    if (cfa == 1) {
+        return i < 0 ? 0 : i >= n ? n - 1 : i;
+    }
     return i < 0 ? (i & 1) : i >= n ? n - 2 + (i & 1) : i;
 }
 
 int cm_wl_frame_spectrum(const uint16_t *raw, int stride, int ncols, int nrows, int x_first, int y_first,
-                         const cm_smile_t *smile, int black, int sat, float *work, float *spec, float *score,
+                         const cm_smile_t *smile, int cfa, int black, int sat, float *work, float *spec, float *score,
                          int *saturated)
 {
+    cfa = cfa == 1 ? 1 : 2;
     *score = 0;
     *saturated = 0;
     if (ncols > 0) {
@@ -1224,16 +1229,17 @@ int cm_wl_frame_spectrum(const uint16_t *raw, int stride, int ncols, int nrows, 
             if (satd) {
                 break;
             }
-            // Same resampling as the scan: out[c] = (1 - f) raw[c + 2n] + f raw[c + 2n + 2].
+            // Same resampling as the scan: out[c] = (1 - f) raw[c + p*n] + f raw[c + p*n + p], with
+            // p the colour filter period (whole Bayer cells keep each pixel on its own colour).
             int n = 0;
             float f = 0;
             if (smile) {
-                double half = cm_smile_shift(smile, y_first + r) / 2;
-                n = (int)floor(half);
-                f = (float)(half - n);
+                double steps = cm_smile_shift(smile, y_first + r) / cfa;
+                n = (int)floor(steps);
+                f = (float)(steps - n);
             }
             for (int c = 0; c < ncols; c++) {
-                int i = same_colour_clamp(c + 2 * n, ncols), j = same_colour_clamp(c + 2 * n + 2, ncols);
+                int i = same_colour_clamp(c + cfa * n, ncols, cfa), j = same_colour_clamp(c + cfa * n + cfa, ncols, cfa);
                 float v = (1.0f - f) * row[i] + f * row[j] - black;
                 o[c] = rr ? o[c] + v : v;
             }

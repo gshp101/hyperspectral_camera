@@ -56,7 +56,8 @@ def convert(pkl_path):
         lr = np.asarray(hsi['lr']).astype(int)
         if np.all(ul % 2 == 0) and np.all(lr % 2 == 0):
             ul, lr = ul - 2, lr + 2          # same padding as captureServer.py
-            out['window'] = {'ul': plain(ul), 'lr': plain(lr)}
+            # HQ camera pixels (the Pi's camera); the ESP32 moves it if it has an OV9281.
+            out['window'] = {'ul': plain(ul), 'lr': plain(lr), 'sensor': 'imx477'}
         else:
             print('warning: hsiInfo window is not even; window not set')
         if 'wavelengths' in hsi:

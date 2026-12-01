@@ -1,20 +1,23 @@
 // The hyperspectral scan: port of doScan() in code/CameraPi/captureServer.py.
 //
-// At each motor step: grab the centre column of a new webcam frame, capture one raw
-// frame from the HQ Camera and keep the calibration window, write both to the SD
-// card, then step. The scan runs from +angle/2 to -angle/2 at 1/16 microstepping.
+// At each motor step: grab the centre column of a new webcam frame, capture one raw frame from
+// the hyperspectral camera (HQ Camera or OV9281) and keep the calibration window, write both
+// to the SD card, then step. The scan runs from +angle/2 to -angle/2 at 1/16 microstepping.
 //
 // File layout (all little endian), SCAN_nnnnn.hsi:
 //   "HSISCAN1"  uint32 json_len  header JSON
 //   per step:   "FRAM" uint32 index  float32 angle_deg  uint32 time_ms  uint32 exposure_us
 //               uint16 win_w  uint16 win_h  uint16 line_pixels  uint16 reserved
 //               uint8 line[line_pixels*3]  (RGB888, see "line" in the header)
-//               uint16 window[win_h*win_w] (12-bit raw values, row major)
+//               uint16 window[win_h*win_w] (raw values on a 12-bit scale, row major; the
+//               OV9281's 10-bit samples are shifted up by 2, see "sensor_bits")
 //   "HSIEND01"  uint32 json_len  footer JSON
 // Header "line": "registered" = one webcam pixel per window row, the pixel that sees the same
 // point as that row (needs the registration calibration); "centre_column" = the webcam's centre
 // column, top to bottom, as on the Pi. Header "smile": the shift taken out of each row when
-// "applied" is true (window values are then resampled along the row, colour by colour).
+// "applied" is true (window values are then resampled along the row, colour by colour; "step_px"
+// 2 on the Bayer HQ camera, 1 on the mono OV9281). Header "sensor": "imx477" (Bayer, "bayer"
+// gives the order) or "ov9281" ("mono": true, "bayer": "mono").
 // Header "wavelength" (when calibrated): nm of raw column x = sum coeffs[k] * ((x - xc) / xs)^k;
 // "rows_match" is false when the scan's smile setting differs from the wavelength scan's.
 // Overview webcam frames (start, centre, end) are saved as SCAN_nnnnn_ovN.jpg.

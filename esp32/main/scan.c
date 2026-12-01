@@ -13,7 +13,7 @@
 #include "webcam.h"
 #include "calibration.h"
 #include "storage.h"
-#include "raw12.h"
+#include "raw_unpack.h"
 #include "cal_steps.h"
 #include "scan.h"
 
@@ -55,28 +55,30 @@ static void set_error(const char *msg)
     strlcpy(s_status.error, msg, sizeof(s_status.error));
 }
 
-// Unpacks the window from a packed CSI-2 RAW12 frame into uint16.
-static void unpack_window(const uint8_t *packed, uint16_t frame_w, uint16_t x0, uint16_t y0,
-                          uint16_t w, uint16_t h, uint16_t *out)
+// Unpacks the window from a packed CSI-2 RAW12 or RAW10 frame into uint16 (12-bit scale).
+static void unpack_window(const hsi_frame_t *fr, uint16_t x0, uint16_t y0, uint16_t w, uint16_t h, uint16_t *out)
 {
     for (uint16_t y = 0; y < h; y++) {
-        raw12_unpack_row(packed, frame_w, y0 + y, x0, w, out + (size_t)y * w);
+        raw_unpack_row(fr->data, fr->width, fr->bits, y0 + y, x0, w, out + (size_t)y * w);
     }
 }
 
 // Smile correction, worked out once per scan. Row r of the window is resampled as
-// out[x] = (1 - f) * raw[x + 2n] + f * raw[x + 2n + 2], where shift(y) = 2 * (n + f): moving by
-// whole Bayer cells keeps each pixel on its own colour.
+// out[x] = (1 - f) * raw[x + p*n] + f * raw[x + p*n + p], where shift(y) = p * (n + f) and p is
+// the colour filter period: 2 on the HQ camera (moving by whole Bayer cells keeps each pixel on
+// its own colour), 1 on the monochrome OV9281.
 typedef struct {
     int16_t *n;
     float *f;
+    int cfa;
     int xa, len;          // unpacked strip: columns xa .. xa + len - 1 (even)
     uint16_t *row;
 } smile_plan_t;
 
-static bool smile_plan(smile_plan_t *sp, const cm_smile_t *fit, uint16_t frame_w, uint16_t x0, uint16_t y0,
+static bool smile_plan(smile_plan_t *sp, const cm_smile_t *fit, int cfa, uint16_t frame_w, uint16_t x0, uint16_t y0,
                        uint16_t ww, uint16_t wh)
 {
+    sp->cfa = cfa == 1 ? 1 : 2;
     sp->n = malloc(wh * sizeof(int16_t));
     sp->f = malloc(wh * sizeof(float));
     if (!sp->n || !sp->f) {
@@ -84,13 +86,13 @@ static bool smile_plan(smile_plan_t *sp, const cm_smile_t *fit, uint16_t frame_w
     }
     int maxn = 0;
     for (int r = 0; r < wh; r++) {
-        double half = cm_smile_shift(fit, y0 + r) / 2;
-        int n = (int)floor(half);
+        double steps = cm_smile_shift(fit, y0 + r) / sp->cfa;
+        int n = (int)floor(steps);
         sp->n[r] = n;
-        sp->f[r] = (float)(half - n);
+        sp->f[r] = (float)(steps - n);
         maxn = abs(n) > maxn ? abs(n) : maxn;
     }
-    int margin = 2 * maxn + 4;
+    int margin = sp->cfa * maxn + 4;
     int xa = (int)x0 - margin, xb = (int)x0 + ww + margin;
     sp->xa = xa < 0 ? 0 : xa;
     sp->len = (xb > frame_w ? frame_w : xb) - sp->xa;
@@ -105,28 +107,26 @@ static void smile_free(smile_plan_t *sp)
     free(sp->row);
 }
 
-static void unpack_window_smile(const smile_plan_t *sp, const uint8_t *packed, uint16_t frame_w, uint16_t x0,
-                                uint16_t y0, uint16_t w, uint16_t h, uint16_t *out)
+static inline int clamp_same_colour(int i, int len, int cfa)
 {
-    const int len = sp->len;
+    if (cfa == 1) {
+        return i < 0 ? 0 : i >= len ? len - 1 : i;
+    }
+    return i < 0 ? (i & 1) : i >= len ? len - 2 + (i & 1) : i;
+}
+
+static void unpack_window_smile(const smile_plan_t *sp, const hsi_frame_t *fr, uint16_t x0, uint16_t y0, uint16_t w,
+                                uint16_t h, uint16_t *out)
+{
+    const int len = sp->len, cfa = sp->cfa;
     for (uint16_t y = 0; y < h; y++) {
-        raw12_unpack_row(packed, frame_w, y0 + y, sp->xa, len, sp->row);
+        raw_unpack_row(fr->data, fr->width, fr->bits, y0 + y, sp->xa, len, sp->row);
         uint16_t *o = out + (size_t)y * w;
-        int base = x0 - sp->xa + 2 * sp->n[y];
+        int base = x0 - sp->xa + cfa * sp->n[y];
         float f = sp->f[y];
         for (int x = 0; x < w; x++) {
-            int i = base + x, j = i + 2;
             // Off the strip: clamp to the nearest pixel of the same colour.
-            if (i < 0) {
-                i &= 1;
-            } else if (i >= len) {
-                i = len - 2 + (i & 1);
-            }
-            if (j < 0) {
-                j &= 1;
-            } else if (j >= len) {
-                j = len - 2 + (j & 1);
-            }
+            int i = clamp_same_colour(base + x, len, cfa), j = clamp_same_colour(base + x + cfa, len, cfa);
             o[x] = (uint16_t)((1.0f - f) * sp->row[i] + f * sp->row[j] + 0.5f);
         }
     }
@@ -189,7 +189,7 @@ static void scan_task(void *arg)
     }
 
     // First capture tells us the frame size and applies exposure and gain.
-    hsi_capture_params_t cp = {.exposure_us = p->exposure_us, .analog_gain = p->analog_gain, .pattern = IMX477_TEST_PATTERN_OFF};
+    hsi_capture_params_t cp = {.exposure_us = p->exposure_us, .analog_gain = p->analog_gain, .pattern = HSI_TEST_PATTERN_OFF};
     hsi_frame_t fr;
     if (hsi_camera_capture(&cp, &fr) != ESP_OK) {
         set_error("camera capture failed");
@@ -252,7 +252,7 @@ static void scan_task(void *arg)
         }
     }
     if (p->use_smile && calib->smile.valid) {
-        if (!smile_plan(&sp, &calib->smile.fit, fr.width, x0, y0, ww, wh)) {
+        if (!smile_plan(&sp, &calib->smile.fit, fr.mono ? 1 : 2, fr.width, x0, y0, ww, wh)) {
             set_error("out of memory");
             goto end;
         }
@@ -283,10 +283,12 @@ static void scan_task(void *arg)
     }
     int hl = snprintf(hdr, hdr_size,
                       "{\"hsiscan\":\"esp32-2\",\"angle\":%.3f,\"exposure_us\":%lu,\"analog_gain\":%.3f,"
-                      "\"sensor\":\"imx477\",\"raw_width\":%u,\"raw_height\":%u,\"bayer\":\"%s\","
+                      "\"sensor\":\"%s\",\"raw_width\":%u,\"raw_height\":%u,\"bayer\":\"%s\",\"mono\":%s,"
+                      "\"sensor_bits\":%u,\"black_level\":%d,"
                       "\"window\":{\"ul\":[%u,%u],\"lr\":[%u,%u]},\"webcam\":[%u,%u],"
                       "\"deg_per_step\":%.5f,\"time\":\"%s\",\"calibration\":\"%s\",\"comment\":\"%s\"",
-                      p->angle_deg, (unsigned long)fr.exposure_us, p->analog_gain, fr.width, fr.height, fr.bayer,
+                      p->angle_deg, (unsigned long)fr.exposure_us, p->analog_gain, fr.sensor, fr.width, fr.height,
+                      fr.bayer, fr.mono ? "true" : "false", fr.bits, HSI_BLACK_LEVEL,
                       x0, y0, x1, y1, wc_w, wc_h, stepper_deg_per_step(), ts, cal, comment);
     if (use_reg) {
         hl += snprintf(hdr + hl, hdr_size - hl,
@@ -301,9 +303,9 @@ static void scan_task(void *arg)
     if (use_smile) {
         const cal_smile_t *sm = &calib->smile;
         hl += snprintf(hdr + hl, hdr_size - hl,
-                       ",\"smile\":{\"applied\":true,\"time\":\"%s\",\"degree\":%d,\"yc\":%.2f,\"ys\":%.2f,"
+                       ",\"smile\":{\"applied\":true,\"step_px\":%d,\"time\":\"%s\",\"degree\":%d,\"yc\":%.2f,\"ys\":%.2f,"
                        "\"y_ref\":%.2f,\"coeffs\":[",
-                       sm->time, sm->fit.degree, sm->fit.yc, sm->fit.ys, sm->fit.y_ref);
+                       sp.cfa, sm->time, sm->fit.degree, sm->fit.yc, sm->fit.ys, sm->fit.y_ref);
         for (int k = 0; k <= sm->fit.degree; k++) {
             hl += snprintf(hdr + hl, hdr_size - hl, "%s%.6g", k ? "," : "", sm->fit.c[k]);
         }
@@ -367,9 +369,9 @@ static void scan_task(void *arg)
         float angle = stepper_angle();
         uint32_t t_ms = (uint32_t)((esp_timer_get_time() - t_scan) / 1000);
         if (use_smile) {
-            unpack_window_smile(&sp, fr.data, fr.width, x0, y0, ww, wh, window);
+            unpack_window_smile(&sp, &fr, x0, y0, ww, wh, window);
         } else {
-            unpack_window(fr.data, fr.width, x0, y0, ww, wh, window);
+            unpack_window(&fr, x0, y0, ww, wh, window);
         }
         if (n == 0) {
             save_overview(base, overviews++, jpeg);

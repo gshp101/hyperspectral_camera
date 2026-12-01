@@ -1,5 +1,5 @@
 // ESP32-P4 hyperspectral scanner: Wi-Fi, SD card, web page, raw frame capture
-// from the Raspberry Pi HQ Camera (IMX477), the scan motor and the USB webcam.
+// from the Raspberry Pi HQ Camera (IMX477) or an OV9281, the scan motor and the USB webcam.
 #include "esp_log.h"
 #include "nvs_flash.h"
 #include "hsi_camera.h"
@@ -26,10 +26,11 @@ void app_main(void)
     if (storage_init() != ESP_OK) {
         ESP_LOGE(TAG, "SD card not available");
     }
-    calibration_load();   // falls back to the Kconfig window and band without calibration.json
     if (hsi_camera_init() != ESP_OK) {
         ESP_LOGE(TAG, "camera not available");
     }
+    // After the camera: the calibration is in the found sensor's pixel coordinates.
+    calibration_load();   // falls back to the Kconfig window and band without calibration.json
     stepper_config_t motor = {
         .step_gpio = CONFIG_HSI_MOTOR_STEP_GPIO,
         .dir_gpio = CONFIG_HSI_MOTOR_DIR_GPIO,

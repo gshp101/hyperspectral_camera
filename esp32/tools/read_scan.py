@@ -14,7 +14,7 @@ As a library:
     from read_scan import ScanFile
     scan = ScanFile('SCAN_00003.hsi')
     for frame in scan:            # dicts like the Pi's per-frame records
-        frame['picam']            # uint16 (h, w) raw window, 12-bit values
+        frame['picam']            # uint16 (h, w) raw window, 12-bit values (see below)
         frame['frameLine']        # uint8 (pixels, 3) webcam line, RGB
 
 The webcam line depends on the header's "line": "registered" (scans taken with the
@@ -23,6 +23,11 @@ same point; "centre_column" (older scans, or no registration) is the webcam's ce
 When the header's "smile" has "applied": true, the raw windows were already corrected.
 When the header has "wavelength" (the fluorescent lamp calibration), scan.wavelengths() gives
 the wavelength of each window column, and the --pickle info dict carries it as 'wavelengths'.
+
+Header "sensor" is "imx477" (HQ Camera, Bayer colour) or "ov9281" (monochrome, "mono": true).
+Window values are on the 12-bit scale either way, black level 256: the OV9281's 10-bit samples
+were shifted up by 2 on the scanner ("sensor_bits": 10). The Pi's viewer de-Bayers the windows;
+for an OV9281 scan the --pickle info dict has 'mono': True so the colour planes can be ignored.
 """
 import argparse
 import glob
@@ -106,6 +111,12 @@ class ScanFile:
         t = (x - wl['xc']) / wl['xs']
         return sum(c * t ** k for k, c in enumerate(wl['coeffs']))
 
+    def sensor(self):
+        return self.header.get('sensor', 'imx477')
+
+    def mono(self):
+        return bool(self.header.get('mono', self.sensor() == 'ov9281'))
+
     def cube(self):
         """All raw windows stacked: (frames, h, w) uint16."""
         return np.stack([self[i]['picam'] for i in range(len(self))])
@@ -120,7 +131,8 @@ class ScanFile:
             print('install Pillow to include overview frames')
         with open(out_path, 'wb') as f:
             info = {'angle': self.header['angle'], 'hsiscan': self.header.get('hsiscan', 'esp32-1'),
-                    'exposure': self.header['exposure_us'], 'esp32': self.header}
+                    'exposure': self.header['exposure_us'], 'esp32': self.header,
+                    'sensor': self.sensor(), 'mono': self.mono()}
             wl = self.wavelengths()
             if wl is not None:
                 info['wavelengths'] = wl
@@ -143,8 +155,9 @@ def main():
     scan = ScanFile(args.scan)
     base = os.path.splitext(args.scan)[0]
     h = scan.header
-    print('%s: %d frames, sweep %s deg, exposure %s us, window %s-%s, %s' % (
-        os.path.basename(args.scan), len(scan), h['angle'], h['exposure_us'],
+    print('%s: %s (%s), %d frames, sweep %s deg, exposure %s us, window %s-%s, %s' % (
+        os.path.basename(args.scan), scan.sensor(), 'mono' if scan.mono() else 'colour', len(scan),
+        h['angle'], h['exposure_us'],
         h['window']['ul'], h['window']['lr'], 'complete' if scan.footer.get('success') else 'INCOMPLETE'))
     line = h.get('line', 'centre_column')
     print('webcam line: %s; smile correction: %s' % (

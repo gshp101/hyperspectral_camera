@@ -7,6 +7,9 @@
 // Smile: a spectrum with absorption lines, shifted per row along a parabola, through a
 // Bayer filter with noise. The test checks the recovered shift of every row.
 // Slit: a bright slanted line on a dark image.
+// Wavelength: a calibration scan of synthetic frames, mostly a daylight-like scene, with a
+// fluorescent lamp (mercury and phosphor lines) in a few frames and rows, through the smile
+// and a Bayer filter. The test checks the fitted wavelength of every window column.
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -216,6 +219,129 @@ static int test_slit(void)
     return ok;
 }
 
+// ---- Wavelength ----
+
+static double wl_truth(double x)
+{
+    return 400.0 + 1.10 * (x - 468) + 1.5e-4 * (x - 600) * (x - 600);
+}
+
+static const double LAMP[][2] = {
+    {404.656, 0.35}, {407.783, 0.04}, {435.833, 1.0}, {487.7, 0.45}, {491.0, 0.12}, {542.4, 0.6},
+    {546.074, 1.0},  {576.960, 0.2},  {579.066, 0.25}, {587.5, 0.15}, {611.6, 1.0},  {631.0, 0.15},
+    {650.0, 0.08},
+};
+
+// Lamp radiance at wavelength l, lines of width sl nm. Tri-phosphor: the lines above plus the
+// blue phosphor band. Mercury only (an old halophosphate tube): the mercury lines on a broad band.
+static double lamp(double l, double sl, bool hg_only)
+{
+    double v = hg_only ? 0.25 * exp(-pow((l - 580) / 70, 2)) : 0.06 * exp(-pow((l - 450) / 22, 2));
+    for (size_t i = 0; i < sizeof(LAMP) / sizeof(LAMP[0]); i++) {
+        double nm = LAMP[i][0];
+        bool hg = fabs(nm - 404.656) < 0.01 || fabs(nm - 407.783) < 0.01 || fabs(nm - 435.833) < 0.01 ||
+                  fabs(nm - 546.074) < 0.01 || fabs(nm - 576.960) < 0.01 || fabs(nm - 579.066) < 0.01;
+        if (hg || !hg_only) {
+            v += LAMP[i][1] * exp(-0.5 * pow((l - nm) / sl, 2));
+        }
+    }
+    return v;
+}
+
+static double daylight(double l)
+{
+    double v = exp(-pow((l - 560) / 160, 2));
+    v *= 1 - 0.3 * exp(-pow((l - 486.1) / 0.8, 2)) - 0.25 * exp(-pow((l - 589.3) / 0.8, 2)) -
+         0.3 * exp(-pow((l - 656.3) / 0.8, 2)) - 0.2 * exp(-pow((l - 527.0) / 1.0, 2));
+    return v;
+}
+
+static double bayer_resp(int p, int q, double l)
+{
+    if (p == 0 && q == 0) {
+        return exp(-pow((l - 600) / 50, 2)) + 0.05;
+    }
+    if (p == 1 && q == 1) {
+        return exp(-pow((l - 460) / 35, 2)) + 0.03;
+    }
+    return exp(-pow((l - 530) / 45, 2)) + 0.04;
+}
+
+// sigma_px: line width in pixels. with_lamp: 0 none, 1 tri-phosphor, 2 mercury lines only. prior_off_nm / prior_scale: how wrong the starting guess is.
+static int test_wavelength(double sigma_px, double prior_off_nm, double prior_scale, int with_lamp, const char *name)
+{
+    const int x_first = 418, y_first = 198, ncols = 368, nrows = 588, nframes = 40;
+    cm_smile_t sm = {.degree = 2, .yc = 470, .ys = 100, .c = {0, 0, 0.4}, .y_ref = 470};
+    uint16_t *raw = malloc((size_t)ncols * nrows * 2);
+    float *specs = calloc((size_t)nframes * ncols, sizeof(float)), *scores = calloc(nframes, sizeof(float));
+    float *work = malloc((size_t)nrows / 2 * ncols * sizeof(float)), *spec = malloc(ncols * sizeof(float));
+    int sat_pairs = 0;
+    for (int f = 0; f < nframes; f++) {
+        // Lamp in frames 18..23, rows 350..470, brightest in frame 20 (some rows saturate there).
+        double lamp_amp = with_lamp && f >= 18 && f <= 23 ? (f == 20 ? 9000.0 : 2600.0 - 250.0 * abs(f - 20)) : 0;
+        for (int r = 0; r < nrows; r++) {
+            double y = y_first + r, d = cm_smile_shift(&sm, y);
+            double in_lamp = lamp_amp > 0 ? 1 / (1 + exp(-(y - 350) / 3)) * 1 / (1 + exp((y - 470) / 3)) : 0;
+            for (int c = 0; c < ncols; c++) {
+                double l = wl_truth(x_first + c - d), disp = 1.10 + 3e-4 * (x_first + c - d - 600);
+                double sig = 900 * daylight(l) + lamp_amp * in_lamp * lamp(l, sigma_px * disp, with_lamp == 2);
+                double v = 256 + sig * bayer_resp(r & 1, c & 1, l);
+                v += sqrt(fmax(v - 256, 0) * 0.5 + 9) * nrand();
+                raw[(size_t)r * ncols + c] = (uint16_t)(v < 0 ? 0 : v > 4095 ? 4095 : v);
+            }
+        }
+        int satd = 0;
+        cm_wl_frame_spectrum(raw, ncols, ncols, nrows, x_first, y_first, &sm, 256, 4000, work, specs + (size_t)f * ncols,
+                             &scores[f], &satd);
+        sat_pairs += satd;
+    }
+    int used = cm_wl_combine(specs, scores, nframes, ncols, spec);
+    // The Pi's wavelength list, made wrong on purpose.
+    double prior_x = 468, prior_nm = 401.08 + prior_off_nm, prior_d = 1.1135 * prior_scale;
+    cm_wl_t wl;
+    int rc = cm_wl_fit(spec, ncols, x_first, prior_nm, prior_x, prior_d, 2, &wl);
+    // Within the lines (404-612 nm, columns 470-660) the fit is interpolated; past them, out to the
+    // window's red edge, it is extrapolated.
+    double maxerr = 0, maxerr_all = 0;
+    if (rc == 0) {
+        for (int x = 466; x < 738; x++) {
+            double e = fabs(cm_wl_nm(&wl, x) - wl_truth(x));
+            maxerr_all = fmax(maxerr_all, e);
+            if (x >= 470 && x <= 660) {
+                maxerr = fmax(maxerr, e);
+            }
+        }
+        if (getenv("WL_VERBOSE")) {
+            for (int x = 466; x < 738; x += 16) {
+                printf("    x %d err %+.3f\n", x, cm_wl_nm(&wl, x) - wl_truth(x));
+            }
+        }
+    }
+    int ok = with_lamp ? rc == 0 && maxerr < 0.4 && maxerr_all < 0.6 && used >= 3 && used <= 6 && sat_pairs > 0
+                       : rc != 0;
+    printf("%-34s %s  frames %d lines %d (Hg %d) rms %.3f nm, %.4f nm/px, fwhm %.2f nm, error max %.3f nm "
+           "(%.3f with the red end) %s\n",
+           name, ok ? "PASS" : "FAIL", used, wl.nlines, wl.hg_lines, wl.rms_nm, wl.nm_per_px, wl.fwhm_nm, maxerr,
+           maxerr_all, rc ? wl.error : "");
+    if (!ok || getenv("WL_VERBOSE")) {
+        for (int i = 0; i < wl.npeaks; i++) {
+            printf("    peak x %7.2f (%.2f nm) height %8.0f fwhm %.2f px snr %.0f line %d\n", wl.peaks[i].x,
+                   rc == 0 ? cm_wl_nm(&wl, wl.peaks[i].x) : 0, wl.peaks[i].height, wl.peaks[i].fwhm_px,
+                   wl.peaks[i].snr, wl.peaks[i].line);
+        }
+        for (int i = 0; i < wl.nlines; i++) {
+            printf("    %-20s x %7.2f  %7.2f nm  resid %+.3f  w %.1f\n", wl.lines[i].name, wl.lines[i].x,
+                   wl.lines[i].nm, wl.lines[i].resid_nm, wl.lines[i].weight);
+        }
+    }
+    free(raw);
+    free(specs);
+    free(scores);
+    free(work);
+    free(spec);
+    return ok;
+}
+
 int main(void)
 {
     make_scene();
@@ -232,6 +358,11 @@ int main(void)
     ok &= test_smile(1, "smile, spectrum with lines");
     ok &= test_smile(0, "smile, smooth spectrum");
     ok &= test_slit();
+    ok &= test_wavelength(1.6, 0, 1.0, 1, "wavelength, fluorescent scan");
+    ok &= test_wavelength(0.8, 0, 1.0, 1, "wavelength, sharp lines");
+    ok &= test_wavelength(1.6, 35, 0.85, 1, "wavelength, prior far off");
+    ok &= test_wavelength(1.6, 0, 1.0, 2, "wavelength, mercury lines only");
+    ok &= test_wavelength(1.6, 0, 1.0, 0, "wavelength, no lamp refused");
     printf(ok ? "all passed\n" : "SOME FAILED\n");
     return ok ? 0 : 1;
 }

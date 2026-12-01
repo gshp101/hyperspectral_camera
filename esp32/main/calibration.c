@@ -164,6 +164,75 @@ static void load_smile(const cJSON *o)
     s->valid = true;
 }
 
+static void load_wavelength(const cJSON *o)
+{
+    cal_wavelength_t *w = &s_cal.wl;
+    cm_wl_t *f = &w->fit;
+    f->degree = (int)get_num(o, "degree", -1);
+    f->xc = get_num(o, "xc", 0);
+    f->xs = get_num(o, "xs", 0);
+    if (f->degree < 1 || f->degree > CM_WL_MAX_DEGREE || f->xs <= 0 ||
+        get_nums(o, "coeffs", f->c, CM_WL_MAX_DEGREE + 1) < f->degree + 1) {
+        ESP_LOGW(TAG, "wavelength in %s is incomplete, ignored", CAL_PATH);
+        memset(w, 0, sizeof(*w));
+        return;
+    }
+    f->rms_nm = get_num(o, "rms_nm", 0);
+    f->nm_per_px = get_num(o, "nm_per_px", f->c[1] / f->xs);
+    f->fwhm_nm = get_num(o, "fwhm_nm", 0);
+    f->hg_lines = (int)get_num(o, "hg_lines", 0);
+    // Matched lines: [column, nm, residual, weight, name].
+    const cJSON *lines = cJSON_GetObjectItemCaseSensitive(o, "lines"), *e;
+    cJSON_ArrayForEach(e, lines) {
+        if (f->nlines >= CM_WL_MAX_LINES || !cJSON_IsArray(e) || cJSON_GetArraySize(e) < 5) {
+            break;
+        }
+        cm_wl_line_t *l = &f->lines[f->nlines++];
+        l->x = (float)cJSON_GetNumberValue(cJSON_GetArrayItem(e, 0));
+        l->nm = (float)cJSON_GetNumberValue(cJSON_GetArrayItem(e, 1));
+        l->resid_nm = (float)cJSON_GetNumberValue(cJSON_GetArrayItem(e, 2));
+        l->weight = (float)cJSON_GetNumberValue(cJSON_GetArrayItem(e, 3));
+        const char *nm = cJSON_GetStringValue(cJSON_GetArrayItem(e, 4));
+        strlcpy(l->name, nm ? nm : "", sizeof(l->name));
+    }
+    w->smile_applied = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "smile_applied"));
+    int a, b, c, d;
+    if (get_pair(o, "columns", &a, &b) && get_pair(o, "rows", &c, &d)) {
+        w->x0 = a;
+        w->x1 = b;
+        w->y0 = c;
+        w->y1 = d;
+    }
+    if (get_pair(o, "frames", &a, &b)) {
+        w->frames_used = a;
+        w->frames = b;
+    }
+    w->angle_deg = get_num(o, "angle", 0);
+    w->exposure_us = get_num(o, "exposure_us", 0);
+    get_str(o, "time", w->time, sizeof(w->time));
+    w->valid = true;
+}
+
+// The Pi's wavelength list (one per column of its unpadded window, which starts 2 columns
+// inside ours; convert_calibration.py now writes the first column too).
+static void load_pi_wavelengths(const cJSON *root)
+{
+    const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "wavelengths_nm");
+    int n = cJSON_IsArray(arr) ? cJSON_GetArraySize(arr) : 0;
+    if (n < 2) {
+        return;
+    }
+    double first = cJSON_GetNumberValue(cJSON_GetArrayItem(arr, 0));
+    double last = cJSON_GetNumberValue(cJSON_GetArrayItem(arr, n - 1));
+    if (isnan(first) || isnan(last) || first == last) {
+        return;
+    }
+    s_cal.pi_wl_n = n;
+    s_cal.pi_wl_nm0 = first;
+    s_cal.pi_wl_step = (last - first) / (n - 1);
+    s_cal.pi_wl_x0 = get_num(root, "wavelengths_first_column", s_cal.win_x0 + 2);
+}
+
 esp_err_t calibration_load(void)
 {
     if (!s_lock) {
@@ -226,12 +295,17 @@ esp_err_t calibration_load(void)
     if (cJSON_IsObject(o)) {
         load_smile(o);
     }
+    o = cJSON_GetObjectItemCaseSensitive(root, "wavelength");
+    if (cJSON_IsObject(o)) {
+        load_wavelength(o);
+    }
+    load_pi_wavelengths(root);
     s_cal.loaded = true;
     s_json = root;
     ESP_LOGI(TAG, "loaded %s: window %u,%u-%u,%u band %d-%d target %d,%d offset %d,%d, registration %s, smile %s",
              CAL_PATH, s_cal.win_x0, s_cal.win_y0, s_cal.win_x1, s_cal.win_y1, s_cal.band_top, s_cal.band_bottom,
              s_cal.target_x, s_cal.target_y, s_cal.offset_x, s_cal.offset_y, s_cal.reg.valid ? "yes" : "no",
-             s_cal.smile.valid ? "yes" : "no");
+             s_cal.smile.valid ? "yes" : "no", s_cal.wl.valid ? "yes" : "no");
     return ESP_OK;
 }
 
@@ -397,6 +471,86 @@ esp_err_t calibration_save_smile(const cal_smile_t *s)
     return err;
 }
 
+esp_err_t calibration_save_wavelength(const cal_wavelength_t *w)
+{
+    const cm_wl_t *f = &w->fit;
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "about", "wavelength (nm) of raw column x, on rows with the smile taken out: "
+                                        "sum coeffs[k]*((x-xc)/xs)^k");
+    cJSON_AddNumberToObject(o, "degree", f->degree);
+    cJSON_AddNumberToObject(o, "xc", f->xc);
+    cJSON_AddNumberToObject(o, "xs", f->xs);
+    cJSON_AddItemToObject(o, "coeffs", doubles(f->c, f->degree + 1));
+    cJSON_AddNumberToObject(o, "rms_nm", roundf(f->rms_nm * 1000) / 1000);
+    cJSON_AddNumberToObject(o, "nm_per_px", roundf(f->nm_per_px * 1e5) / 1e5);
+    cJSON_AddNumberToObject(o, "fwhm_nm", roundf(f->fwhm_nm * 100) / 100);
+    cJSON_AddNumberToObject(o, "hg_lines", f->hg_lines);
+    cJSON_AddBoolToObject(o, "smile_applied", w->smile_applied);
+    cJSON_AddItemToObject(o, "columns", cJSON_CreateIntArray((const int[]){w->x0, w->x1}, 2));
+    cJSON_AddItemToObject(o, "rows", cJSON_CreateIntArray((const int[]){w->y0, w->y1}, 2));
+    cJSON_AddItemToObject(o, "frames", cJSON_CreateIntArray((const int[]){w->frames_used, w->frames}, 2));
+    cJSON_AddNumberToObject(o, "angle", w->angle_deg);
+    cJSON_AddNumberToObject(o, "exposure_us", w->exposure_us);
+    cJSON_AddStringToObject(o, "time", w->time);
+    // Wavelength at the first and last column of the scan window, for a quick look.
+    const double ends[2] = {cm_wl_nm(f, s_cal.win_x0), cm_wl_nm(f, s_cal.win_x1 - 1)};
+    cJSON *we = cJSON_CreateArray();
+    for (int k = 0; k < 2; k++) {
+        cJSON_AddItemToArray(we, cJSON_CreateNumber(round(ends[k] * 100) / 100));
+    }
+    cJSON_AddItemToObject(o, "window_nm", we);
+    // Matched lines: [column, nm, residual nm, weight (0 = rejected), name].
+    cJSON *ls = cJSON_CreateArray();
+    for (int i = 0; i < f->nlines; i++) {
+        const cm_wl_line_t *l = &f->lines[i];
+        cJSON *e = cJSON_CreateArray();
+        cJSON_AddItemToArray(e, cJSON_CreateNumber(roundf(l->x * 1000) / 1000));
+        cJSON_AddItemToArray(e, cJSON_CreateNumber(roundf(l->nm * 1000) / 1000));
+        cJSON_AddItemToArray(e, cJSON_CreateNumber(roundf(l->resid_nm * 1000) / 1000));
+        cJSON_AddItemToArray(e, cJSON_CreateNumber(roundf(l->weight * 100) / 100));
+        cJSON_AddItemToArray(e, cJSON_CreateString(l->name));
+        cJSON_AddItemToArray(ls, e);
+    }
+    cJSON_AddItemToObject(o, "lines", ls);
+    // Every emission peak found: [column, height, fwhm px, matched line index or -1].
+    cJSON *ps = cJSON_CreateArray();
+    for (int i = 0; i < f->npeaks; i++) {
+        const cm_wl_peak_t *p = &f->peaks[i];
+        cJSON *e = cJSON_CreateArray();
+        cJSON_AddItemToArray(e, cJSON_CreateNumber(roundf(p->x * 1000) / 1000));
+        cJSON_AddItemToArray(e, cJSON_CreateNumber(roundf(p->height)));
+        cJSON_AddItemToArray(e, cJSON_CreateNumber(roundf(p->fwhm_px * 100) / 100));
+        cJSON_AddItemToArray(e, cJSON_CreateNumber(p->line));
+        cJSON_AddItemToArray(ps, e);
+    }
+    cJSON_AddItemToObject(o, "peaks", ps);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_cal.wl = *w;
+    s_cal.wl.valid = true;
+    put_item_locked("wavelength", o);
+    esp_err_t err = save_locked();
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+void calibration_wavelength_prior(double *x0, double *nm0, double *nm_per_px)
+{
+    if (s_cal.wl.valid) {
+        *x0 = s_cal.wl.fit.xc;
+        *nm0 = s_cal.wl.fit.c[0];
+        *nm_per_px = s_cal.wl.fit.c[1] / s_cal.wl.fit.xs;
+    } else if (s_cal.pi_wl_n >= 2) {
+        *x0 = s_cal.pi_wl_x0;
+        *nm0 = s_cal.pi_wl_nm0;
+        *nm_per_px = s_cal.pi_wl_step;
+    } else {
+        // pi2web_calibration2.pkl: 401.08 nm at column 468, 1.1135 nm per column.
+        *x0 = 468;
+        *nm0 = 401.08;
+        *nm_per_px = 1.1135;
+    }
+}
+
 esp_err_t calibration_clear(const char *what)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -407,6 +561,8 @@ esp_err_t calibration_clear(const char *what)
         memset(&s_cal.smile, 0, sizeof(s_cal.smile));
     } else if (strcmp(what, "slit") == 0) {
         slit_default(&s_cal.slit);
+    } else if (strcmp(what, "wavelength") == 0) {
+        memset(&s_cal.wl, 0, sizeof(s_cal.wl));
     } else {
         err = ESP_ERR_INVALID_ARG;
     }

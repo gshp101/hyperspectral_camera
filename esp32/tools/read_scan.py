@@ -21,6 +21,8 @@ The webcam line depends on the header's "line": "registered" (scans taken with t
 registration calibration) has one pixel per raw window row, the webcam pixel that saw the
 same point; "centre_column" (older scans, or no registration) is the webcam's centre column.
 When the header's "smile" has "applied": true, the raw windows were already corrected.
+When the header has "wavelength" (the fluorescent lamp calibration), scan.wavelengths() gives
+the wavelength of each window column, and the --pickle info dict carries it as 'wavelengths'.
 """
 import argparse
 import glob
@@ -95,6 +97,15 @@ class ScanFile:
         """Webcam centre columns side by side: the RGB picture of what was scanned."""
         return np.stack([self[i]['frameLine'] for i in range(len(self))], axis=1)
 
+    def wavelengths(self):
+        """Wavelength (nm) of each raw window column, or None without a wavelength calibration."""
+        wl = self.header.get('wavelength')
+        if not wl:
+            return None
+        x = np.arange(self.header['window']['ul'][0], self.header['window']['lr'][0], dtype=float)
+        t = (x - wl['xc']) / wl['xs']
+        return sum(c * t ** k for k, c in enumerate(wl['coeffs']))
+
     def cube(self):
         """All raw windows stacked: (frames, h, w) uint16."""
         return np.stack([self[i]['picam'] for i in range(len(self))])
@@ -110,6 +121,9 @@ class ScanFile:
         with open(out_path, 'wb') as f:
             info = {'angle': self.header['angle'], 'hsiscan': self.header.get('hsiscan', 'esp32-1'),
                     'exposure': self.header['exposure_us'], 'esp32': self.header}
+            wl = self.wavelengths()
+            if wl is not None:
+                info['wavelengths'] = wl
             pickle.dump(info, f, pickle.HIGHEST_PROTOCOL)
             for d in self:
                 d = dict(d, picam=np.array(d['picam']), frameLine=np.array(d['frameLine']))
@@ -136,6 +150,12 @@ def main():
     print('webcam line: %s; smile correction: %s' % (
         'registered to the window rows' if line == 'registered' else 'centre column',
         'applied' if h.get('smile', {}).get('applied') else 'not applied'))
+    wl = scan.wavelengths()
+    if wl is not None:
+        print('wavelength: %.1f to %.1f nm across the window (%s)%s' % (
+            wl[0], wl[-1], h['wavelength'].get('time', ''),
+            '' if h['wavelength'].get('rows_match', True) else
+            '; WARNING: smile setting differs from the wavelength scan, so rows away from the centre are off'))
     if len(scan):
         print('angles %.3f to %.3f deg, %.1f s' % (scan[0]['angle'], scan[len(scan) - 1]['angle'],
                                                   scan[len(scan) - 1]['time']))

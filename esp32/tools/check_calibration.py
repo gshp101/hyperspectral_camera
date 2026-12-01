@@ -5,12 +5,15 @@ Copy hsi/calibration.json, CAL_REG.r12, CAL_REG.json and CAL_REG.jpg off the SD 
 
     python3 check_calibration.py calibration.json --reg CAL_REG.json --jpg CAL_REG.jpg
     python3 check_calibration.py calibration.json --smile          # the measured smile and its fit
+    python3 check_calibration.py calibration.json --wavelength CAL_WL.csv   # the lamp lines and fit
 
 --reg writes CAL_REG_check.png: the webcam snapshot with the HQ camera snapshot laid over it
 as a checkerboard through the registration map. Edges should run straight across the
 squares. The slit line is drawn in green.
 --smile prints the measured shift of each block of rows against the fitted curve, and writes
 calibration_smile.png if matplotlib is installed.
+--wavelength prints the lamp lines that were matched, with their residuals, and plots the lamp
+spectrum (CAL_WL.csv) against wavelength with the known lines marked (calibration_wavelength.png).
 """
 import argparse
 import json
@@ -120,12 +123,61 @@ def check_smile(cal, out_png):
     print('wrote', out_png)
 
 
+def wl_nm(wl, x):
+    t = (np.asarray(x, float) - wl['xc']) / wl['xs']
+    return sum(c * t ** k for k, c in enumerate(wl['coeffs']))
+
+
+# The lines the scanner looks for (main/calib_math.c WL_REF), for the plot.
+LAMP_LINES = [(404.656, 'Hg'), (435.833, 'Hg'), (487.7, 'Tb'), (542.4, 'Tb'), (546.074, 'Hg'),
+              (576.960, 'Hg'), (579.066, 'Hg'), (611.6, 'Eu')]
+
+
+def check_wavelength(cal, csv_path, out_png):
+    wl = cal['wavelength']
+    print('wavelength %s: degree %d, %.3f nm rms, %.4f nm per column, resolution %.2f nm, smile %s' % (
+        wl.get('time', ''), wl['degree'], wl.get('rms_nm', 0), wl.get('nm_per_px', 0), wl.get('fwhm_nm', 0),
+        'taken out first' if wl.get('smile_applied') else 'NOT taken out'))
+    if 'window_nm' in wl:
+        print('  scan window: %.2f to %.2f nm' % tuple(wl['window_nm']))
+    print('  line                    column     nm      residual  weight')
+    for x, nm, res, w, name in wl.get('lines', []):
+        print('  %-22s %8.2f  %7.2f  %+7.3f  %6.1f%s' % (name, x, nm, res, w, '' if w > 0 else '  rejected'))
+    unmatched = [p for p in wl.get('peaks', []) if p[3] < 0]
+    if unmatched:
+        print('  other peaks (not used): ' + ', '.join('%.1f nm' % wl_nm(wl, p[0]) for p in unmatched))
+    if not csv_path:
+        return
+    data = np.genfromtxt(csv_path, delimiter=',', names=True)
+    try:
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+    except ImportError:
+        print('install matplotlib for the plot')
+        return
+    nm = wl_nm(wl, data['column'])
+    plt.figure(figsize=(9, 4))
+    plt.plot(nm, data['counts'], lw=0.8)
+    for line, kind in LAMP_LINES:
+        plt.axvline(line, color={'Hg': 'tab:blue', 'Tb': 'tab:green', 'Eu': 'tab:red'}[kind], lw=0.5, ls='--')
+    if 'window_nm' in wl:
+        plt.axvspan(*wl['window_nm'], color='0.9', zorder=-1)
+    plt.xlabel('wavelength (nm); dashed: Hg blue, Tb green, Eu red; grey: scan window')
+    plt.ylabel('counts per 10 ms (Bayer columns alternate colour)')
+    plt.tight_layout()
+    plt.savefig(out_png)
+    print('wrote', out_png)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('calibration')
     ap.add_argument('--reg', help='CAL_REG.json (with CAL_REG.r12 beside it)')
     ap.add_argument('--jpg', help='CAL_REG.jpg')
     ap.add_argument('--smile', action='store_true')
+    ap.add_argument('--wavelength', nargs='?', const='', metavar='CAL_WL.csv',
+                    help='the wavelength fit; with CAL_WL.csv also plot the lamp spectrum')
     args = ap.parse_args()
     with open(args.calibration) as f:
         cal = json.load(f)
@@ -139,7 +191,11 @@ def main():
         if 'smile' not in cal:
             raise SystemExit('no smile in %s' % args.calibration)
         check_smile(cal, base + '_smile.png')
-    if not args.reg and not args.smile:
+    if args.wavelength is not None:
+        if 'wavelength' not in cal:
+            raise SystemExit('no wavelength in %s' % args.calibration)
+        check_wavelength(cal, args.wavelength, base + '_wavelength.png')
+    if not args.reg and not args.smile and args.wavelength is None:
         ap.print_help()
 
 

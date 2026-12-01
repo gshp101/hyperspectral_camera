@@ -16,6 +16,7 @@
 #include "hsi_camera.h"
 #include "raw12.h"
 #include "scan.h"
+#include "stepper.h"
 #include "storage.h"
 #include "webcam.h"
 
@@ -25,15 +26,22 @@ static const char *TAG = "cal_steps";
 #define SAT_LEVEL 4000
 #define SMILE_MARGIN 32          // extra columns each side of the window for the smile shot
 #define JPEG_MAX (512 * 1024)
+#define WL_MARGIN 48             // extra columns each side of the window for the wavelength scan
+#define WL_STILL_FRAMES 16       // frames added up when the wavelength sweep is 0
+#define WL_START_EXPOSURE 20000  // automatic exposure: start here, halve on saturation
+#define WL_MAX_ANGLE 90.0f
+#define STEP_PERIOD_MS 10
 
 static calsteps_status_t s_st;
 static TaskHandle_t s_task;
 static uint32_t s_req_exposure;
+static float s_req_angle;
+static volatile bool s_cancel;
 
 const char *calsteps_step_name(calstep_t step)
 {
-    static const char *names[] = {"registration", "slit", "smile"};
-    return step <= CALSTEP_SMILE ? names[step] : "?";
+    static const char *names[] = {"registration", "slit", "smile", "wavelength"};
+    return step <= CALSTEP_WAVELENGTH ? names[step] : "?";
 }
 
 const char *calsteps_state_name(calstate_t state)
@@ -393,6 +401,225 @@ static void do_smile(void)
     free(sm);
 }
 
+// Lamp spectrum, for checking on a computer: column, wavelength, counts (per 10 ms exposure).
+static void save_wl_csv(const float *spec, int nc, int x0, const cm_wl_t *fit, bool fitted)
+{
+    FILE *f = fopen(STORAGE_DIR "/CAL_WL.csv", "wb");
+    if (!f) {
+        return;
+    }
+    double px0, nm0, d;
+    calibration_wavelength_prior(&px0, &nm0, &d);
+    fprintf(f, "column,nm%s,counts\n", fitted ? "" : "_prior");
+    for (int c = 0; c < nc; c++) {
+        int x = x0 + c;
+        fprintf(f, "%d,%.3f,%.1f\n", x, fitted ? cm_wl_nm(fit, x) : nm0 + d * (x - px0), spec[c]);
+    }
+    fclose(f);
+}
+
+static void do_wavelength(void)
+{
+    const calibration_t *cal = calibration_get();
+    int x0 = cal->win_x0 - WL_MARGIN, x1 = cal->win_x1 + WL_MARGIN;
+    int y0 = cal->win_y0 & ~1, y1 = cal->win_y1 & ~1;
+    x0 = x0 < 0 ? 0 : x0 & ~1;
+    x1 = x1 > CAL_RAW_W ? CAL_RAW_W : x1 & ~1;
+    const int nc = x1 - x0, nr = y1 - y0;
+    const cm_smile_t *smile = cal->smile.valid ? &cal->smile.fit : NULL;
+    const float angle = s_req_angle, half = angle / 2;
+    const bool sweep = angle > 0;
+    uint16_t *strip = NULL;
+    uint8_t *best_raw = NULL;
+    float *work = NULL, *specs = NULL, *scores = NULL, *spec = NULL;
+    cm_wl_t *fit = NULL;
+    bool moved = false;
+
+    if (sweep) {
+        if (!stepper_is_calibrated()) {
+            strlcpy(s_st.message, "calibrating the motor first", sizeof(s_st.message));
+            if (stepper_calibrate(false) != ESP_OK) {
+                fail("motor calibration failed");
+                return;
+            }
+            s_st.message[0] = 0;
+        }
+        stepper_set_fine(true);
+    }
+    const int nmax = sweep ? (int)(angle / stepper_deg_per_step()) + 2 : WL_STILL_FRAMES;
+    s_st.frames_expected = sweep ? nmax - 1 : nmax;
+    strip = heap_caps_malloc((size_t)nc * nr * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+    work = heap_caps_malloc((size_t)(nr / 2) * nc * sizeof(float), MALLOC_CAP_SPIRAM);
+    specs = heap_caps_calloc((size_t)nmax * nc, sizeof(float), MALLOC_CAP_SPIRAM);
+    scores = calloc(nmax, sizeof(float));
+    spec = malloc(nc * sizeof(float));
+    fit = calloc(1, sizeof(*fit));
+    if (!strip || !work || !specs || !scores || !spec || !fit) {
+        fail("out of memory");
+        goto end;
+    }
+
+    hsi_capture_params_t cp = {.exposure_us = s_req_exposure ? s_req_exposure : WL_START_EXPOSURE,
+                               .analog_gain = 1.0f, .pattern = IMX477_TEST_PATTERN_OFF};
+    if (sweep) {
+        moved = true;
+        if (stepper_rotate_to(half, STEP_PERIOD_MS) != STEPPER_OK) {
+            fail("limit switch hit while moving to the start angle");
+            goto end;
+        }
+    }
+    hsi_frame_t fr, best_fr = {0};
+    float best_score = -1;
+    int n = 0, sat_frames = 0;
+    while (n < nmax) {
+        if (s_cancel) {
+            fail("cancelled");
+            goto end;
+        }
+        if (hsi_camera_capture(&cp, &fr) != ESP_OK) {
+            fail("camera capture failed");
+            goto end;
+        }
+        s_st.exposure_us = fr.exposure_us;
+        for (int r = 0; r < nr; r++) {
+            raw12_unpack_row(fr.data, fr.width, y0 + r, x0, nc, strip + (size_t)r * nc);
+        }
+        float sc = 0;
+        int satd = 0;
+        float *sp = specs + (size_t)n * nc;
+        cm_wl_frame_spectrum(strip, nc, nc, nr, x0, y0, smile, BLACK_LEVEL, SAT_LEVEL, work, sp, &sc, &satd);
+        // Counts per 10 ms, so frames taken after an exposure change add up fairly.
+        float k = 10000.0f / (float)(fr.exposure_us ? fr.exposure_us : 1);
+        for (int c = 0; c < nc; c++) {
+            sp[c] *= k;
+        }
+        scores[n] = sc;
+        if (sc > best_score) {
+            if (!best_raw) {
+                best_raw = heap_caps_malloc(fr.len, MALLOC_CAP_SPIRAM);
+            }
+            if (best_raw) {
+                memcpy(best_raw, fr.data, fr.len);
+                best_fr = fr;
+                best_fr.data = best_raw;
+            }
+            best_score = sc;
+        }
+        if (satd > 0) {
+            sat_frames++;
+            if (!s_req_exposure && cp.exposure_us > 100) {
+                cp.exposure_us = cp.exposure_us / 2 < 100 ? 100 : cp.exposure_us / 2;   // for the next frames
+            }
+        }
+        n++;
+        s_st.frames = n;
+        if (sweep) {
+            if (stepper_angle() <= -half) {
+                break;
+            }
+            stepper_result_t r = stepper_step(-1, STEP_PERIOD_MS);
+            if (r != STEPPER_OK) {
+                fail(r == STEPPER_SWITCH_HIT ? "limit switch hit during the scan" : "motor disabled during the scan");
+                goto end;
+            }
+        }
+    }
+    if (sweep) {
+        stepper_rotate_to(0, STEP_PERIOD_MS);
+        moved = false;
+    }
+
+    s_st.state = CALSTATE_COMPUTING;
+    if (best_fr.data) {
+        save_raw("CAL_WL", &best_fr, "wavelength scan, the frame that saw the fluorescent lamp best");
+    }
+    int used = cm_wl_combine(specs, scores, n, nc, spec);
+    if (used == 0) {
+        save_wl_csv(spec, nc, x0, NULL, false);
+        char msg[200];
+        snprintf(msg, sizeof(msg),
+                 "no emission lines in any of %d frames (best score %.1f, 10 needed). Put a fluorescent lamp in "
+                 "the swept view, or raise the exposure.",
+                 n, best_score);
+        fail(msg);
+        goto end;
+    }
+    double px0, nm0, d;
+    calibration_wavelength_prior(&px0, &nm0, &d);
+    int64_t t0 = esp_timer_get_time();
+    int rc = cm_wl_fit(spec, nc, x0, nm0, px0, d, 2, fit);
+    ESP_LOGI(TAG, "wavelength fit took %lld ms: %d peaks, %d lines, rms %.3f nm", (esp_timer_get_time() - t0) / 1000,
+             fit->npeaks, fit->nlines, fit->rms_nm);
+    save_wl_csv(spec, nc, x0, fit, rc == 0);
+    if (rc != 0) {
+        fail(fit->error);
+        goto end;
+    }
+    cal_wavelength_t *w = calloc(1, sizeof(*w));
+    if (!w) {
+        fail("out of memory");
+        goto end;
+    }
+    w->valid = true;
+    w->fit = *fit;
+    w->smile_applied = smile != NULL;
+    w->x0 = x0;
+    w->x1 = x1;
+    w->y0 = y0;
+    w->y1 = y1;
+    w->frames = n;
+    w->frames_used = used;
+    w->angle_deg = angle;
+    w->exposure_us = best_fr.exposure_us;
+    now_str(w->time, sizeof(w->time));
+    esp_err_t err = calibration_save_wavelength(w);
+    free(w);
+    if (err != ESP_OK) {
+        fail("could not write calibration.json");
+        goto end;
+    }
+    // Where the matched lines stop, the map is extrapolated.
+    float lo = 1e9f, hi = -1e9f;
+    for (int i = 0; i < fit->nlines; i++) {
+        if (fit->lines[i].weight > 0) {
+            lo = fminf(lo, fit->lines[i].x);
+            hi = fmaxf(hi, fit->lines[i].x);
+        }
+    }
+    char note[160] = "";
+    int nl = 0;
+    if (!smile) {
+        nl += snprintf(note + nl, sizeof(note) - nl, " No smile calibration yet: take the smile shot first, then this again.");
+    }
+    if (sat_frames && nl < (int)sizeof(note)) {
+        nl += snprintf(note + nl, sizeof(note) - nl, " %d frame%s partly saturated (those rows left out).", sat_frames,
+                       sat_frames == 1 ? "" : "s");
+    }
+    int used_lines = 0;
+    for (int i = 0; i < fit->nlines; i++) {
+        used_lines += fit->lines[i].weight > 0;
+    }
+    char msg[640];
+    snprintf(msg, sizeof(msg),
+             "Fitted %d lamp lines (%d mercury) from %d of %d frames, %.2f nm rms. Window %.1f-%.1f nm, %.3f nm per "
+             "column, resolution %.1f nm. The lines cover columns %.0f-%.0f; beyond them it is extrapolated.%s",
+             used_lines, fit->hg_lines, used, n, fit->rms_nm, cm_wl_nm(fit, cal->win_x0), cm_wl_nm(fit, cal->win_x1 - 1),
+             fit->nm_per_px, fit->fwhm_nm, lo, hi, note);
+    strlcpy(s_st.message, msg, sizeof(s_st.message));
+    s_st.state = CALSTATE_DONE;
+end:
+    if (moved) {
+        stepper_rotate_to(0, STEP_PERIOD_MS);
+    }
+    free(strip);
+    free(best_raw);
+    free(work);
+    free(specs);
+    free(scores);
+    free(spec);
+    free(fit);
+}
+
 static void calsteps_task(void *arg)
 {
     int64_t t0 = esp_timer_get_time();
@@ -402,8 +629,10 @@ static void calsteps_task(void *arg)
         do_registration();
     } else if (s_st.step == CALSTEP_SLIT) {
         do_slit();
-    } else {
+    } else if (s_st.step == CALSTEP_SMILE) {
         do_smile();
+    } else {
+        do_wavelength();
     }
     s_st.elapsed_ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
     ESP_LOGI(TAG, "%s %s in %lu ms: %s", calsteps_step_name(s_st.step), calsteps_state_name(s_st.state),
@@ -412,14 +641,22 @@ static void calsteps_task(void *arg)
     vTaskDelete(NULL);
 }
 
-esp_err_t calsteps_start(calstep_t step, uint32_t exposure_us)
+void calsteps_cancel(void)
+{
+    s_cancel = true;
+}
+
+esp_err_t calsteps_start(calstep_t step, uint32_t exposure_us, float angle_deg)
 {
     ESP_RETURN_ON_FALSE(!calsteps_busy() && !scan_running(), ESP_ERR_INVALID_STATE, TAG, "busy");
-    ESP_RETURN_ON_FALSE(step <= CALSTEP_SMILE, ESP_ERR_INVALID_ARG, TAG, "bad step");
+    ESP_RETURN_ON_FALSE(step <= CALSTEP_WAVELENGTH, ESP_ERR_INVALID_ARG, TAG, "bad step");
+    ESP_RETURN_ON_FALSE(angle_deg >= 0 && angle_deg <= WL_MAX_ANGLE, ESP_ERR_INVALID_ARG, TAG, "bad sweep");
     memset(&s_st, 0, sizeof(s_st));
     s_st.step = step;
     s_st.state = CALSTATE_CAPTURING;
     s_req_exposure = exposure_us;
+    s_req_angle = angle_deg;
+    s_cancel = false;
     if (xTaskCreate(calsteps_task, "calsteps", 12288, NULL, 5, &s_task) != pdPASS) {
         s_task = NULL;
         s_st.state = CALSTATE_IDLE;

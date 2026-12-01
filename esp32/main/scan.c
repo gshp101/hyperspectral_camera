@@ -311,6 +311,19 @@ static void scan_task(void *arg)
     } else {
         hl += snprintf(hdr + hl, hdr_size - hl, ",\"smile\":{\"applied\":false}");
     }
+    const cal_wavelength_t *wl = &calib->wl;
+    if (wl->valid) {
+        // Valid for smile-corrected rows; "rows_match" says whether this scan's rows are.
+        hl += snprintf(hdr + hl, hdr_size - hl,
+                       ",\"wavelength\":{\"time\":\"%s\",\"degree\":%d,\"xc\":%.3f,\"xs\":%.3f,\"rms_nm\":%.3f,"
+                       "\"rows_match\":%s,\"coeffs\":[",
+                       wl->time, wl->fit.degree, wl->fit.xc, wl->fit.xs, wl->fit.rms_nm,
+                       use_smile == wl->smile_applied ? "true" : "false");
+        for (int k = 0; k <= wl->fit.degree; k++) {
+            hl += snprintf(hdr + hl, hdr_size - hl, "%s%.9g", k ? "," : "", wl->fit.c[k]);
+        }
+        hl += snprintf(hdr + hl, hdr_size - hl, "]}");
+    }
     hl += snprintf(hdr + hl, hdr_size - hl, "}");
     uint32_t hl32 = hl;
     if (!write_all(f, "HSISCAN1", 8) || !write_all(f, &hl32, 4) || !write_all(f, hdr, hl)) {

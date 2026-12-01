@@ -306,7 +306,7 @@ static void motor_task(void *arg)
 
 static bool start_motor_job(motor_job_t job)
 {
-    if (s_motor_job != JOB_NONE || scan_running()) {
+    if (s_motor_job != JOB_NONE || scan_running() || calsteps_busy()) {
         return false;
     }
     s_motor_job = job;
@@ -361,7 +361,7 @@ static esp_err_t motor_move_post(httpd_req_t *req)
 
 static esp_err_t motor_sleep_post(httpd_req_t *req)
 {
-    if (s_motor_job != JOB_NONE || scan_running()) {
+    if (s_motor_job != JOB_NONE || scan_running() || calsteps_busy()) {
         return send_json(req, "409 Conflict", "{\"error\":\"motor busy\"}");
     }
     stepper_sleep();
@@ -473,7 +473,7 @@ static esp_err_t calibration_get_handler(httpd_req_t *req)
     const calibration_t *c = calibration_get();
     char src[2 * sizeof(c->source)];
     json_escape(c->source, src, sizeof(src));
-    const size_t size = 1600;
+    const size_t size = 2048;
     char *body = malloc(size);
     if (!body) {
         return httpd_resp_send_500(req);
@@ -512,6 +512,21 @@ static esp_err_t calibration_get_handler(httpd_req_t *req)
     } else {
         n += snprintf(body + n, size - n, ",\"smile\":null");
     }
+    const cal_wavelength_t *wl = &c->wl;
+    if (wl->valid) {
+        int used = 0;
+        for (int i = 0; i < wl->fit.nlines; i++) {
+            used += wl->fit.lines[i].weight > 0;
+        }
+        n += snprintf(body + n, size - n,
+                      ",\"wavelength\":{\"time\":\"%s\",\"rms_nm\":%.3f,\"nm_per_px\":%.4f,\"fwhm_nm\":%.2f,"
+                      "\"lines\":%d,\"hg_lines\":%d,\"smile_applied\":%s,\"window_nm\":[%.2f,%.2f]}",
+                      wl->time, wl->fit.rms_nm, wl->fit.nm_per_px, wl->fit.fwhm_nm, used, wl->fit.hg_lines,
+                      wl->smile_applied ? "true" : "false", cm_wl_nm(&wl->fit, c->win_x0),
+                      cm_wl_nm(&wl->fit, c->win_x1 - 1));
+    } else {
+        n += snprintf(body + n, size - n, ",\"wavelength\":null");
+    }
     snprintf(body + n, size - n, "}");
     esp_err_t err = send_json(req, "200 OK", body);
     free(body);
@@ -524,16 +539,18 @@ static esp_err_t calibrate_status_get(httpd_req_t *req)
 {
     calsteps_status_t st;
     calsteps_get_status(&st);
-    char msg[2 * sizeof(st.message)], body[2 * sizeof(st.message) + 160];
+    char msg[2 * sizeof(st.message)], body[2 * sizeof(st.message) + 200];
     json_escape(st.message, msg, sizeof(msg));
     snprintf(body, sizeof(body),
-             "{\"state\":\"%s\",\"step\":\"%s\",\"exposure_us\":%lu,\"elapsed_s\":%.1f,\"message\":\"%s\"}",
+             "{\"state\":\"%s\",\"step\":\"%s\",\"exposure_us\":%lu,\"elapsed_s\":%.1f,\"frames\":%d,"
+             "\"frames_expected\":%d,\"message\":\"%s\"}",
              calsteps_state_name(st.state), calsteps_step_name(st.step), (unsigned long)st.exposure_us,
-             st.elapsed_ms / 1000.0, msg);
+             st.elapsed_ms / 1000.0, st.frames, st.frames_expected, msg);
     return send_json(req, "200 OK", body);
 }
 
-// POST /api/calibrate/start?step=registration|slit|smile&exposure=0 (0 = automatic)
+// POST /api/calibrate/start?step=registration|slit|smile|wavelength&exposure=0 (0 = automatic)
+// The wavelength scan also takes angle=30 (its sweep in degrees; 0 = hold still on the lamp).
 static esp_err_t calibrate_start_post(httpd_req_t *req)
 {
     char v[24];
@@ -547,8 +564,18 @@ static esp_err_t calibrate_start_post(httpd_req_t *req)
         step = CALSTEP_SLIT;
     } else if (strcmp(v, "smile") == 0) {
         step = CALSTEP_SMILE;
+    } else if (strcmp(v, "wavelength") == 0) {
+        step = CALSTEP_WAVELENGTH;
     } else {
-        return send_json(req, "400 Bad Request", "{\"error\":\"step must be registration, slit or smile\"}");
+        return send_json(req, "400 Bad Request",
+                         "{\"error\":\"step must be registration, slit, smile or wavelength\"}");
+    }
+    float angle = 30;
+    if (query_param(req, "angle", v, sizeof(v))) {
+        angle = strtof(v, NULL);
+        if (!(angle >= 0 && angle <= 90)) {
+            return send_json(req, "400 Bad Request", "{\"error\":\"angle must be between 0 and 90\"}");
+        }
     }
     uint32_t exposure = 0;
     if (query_param(req, "exposure", v, sizeof(v))) {
@@ -561,7 +588,7 @@ static esp_err_t calibrate_start_post(httpd_req_t *req)
     if (xSemaphoreTake(s_capture_lock, pdMS_TO_TICKS(100)) != pdTRUE) {
         return send_json(req, "409 Conflict", "{\"error\":\"capture running\"}");
     }
-    esp_err_t err = calsteps_start(step, exposure);
+    esp_err_t err = calsteps_start(step, exposure, angle);
     xSemaphoreGive(s_capture_lock);
     if (err == ESP_ERR_INVALID_STATE) {
         return send_json(req, "409 Conflict", "{\"error\":\"a scan or calibration shot is running\"}");
@@ -572,7 +599,14 @@ static esp_err_t calibrate_start_post(httpd_req_t *req)
     return send_json(req, "202 Accepted", "{\"started\":true}");
 }
 
-// POST /api/calibrate/clear?what=registration|slit|smile
+// POST /api/calibrate/cancel : stops a wavelength scan.
+static esp_err_t calibrate_cancel_post(httpd_req_t *req)
+{
+    calsteps_cancel();
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+// POST /api/calibrate/clear?what=registration|slit|smile|wavelength
 static esp_err_t calibrate_clear_post(httpd_req_t *req)
 {
     char v[24];
@@ -584,7 +618,8 @@ static esp_err_t calibrate_clear_post(httpd_req_t *req)
     }
     esp_err_t err = calibration_clear(v);
     if (err == ESP_ERR_INVALID_ARG) {
-        return send_json(req, "400 Bad Request", "{\"error\":\"what must be registration, slit or smile\"}");
+        return send_json(req, "400 Bad Request",
+                         "{\"error\":\"what must be registration, slit, smile or wavelength\"}");
     }
     if (err != ESP_OK) {
         return send_json(req, "500 Internal Server Error", "{\"error\":\"could not save calibration.json\"}");
@@ -759,6 +794,7 @@ esp_err_t web_start(void)
         {.uri = "/api/calibrate/start", .method = HTTP_POST, .handler = calibrate_start_post},
         {.uri = "/api/calibrate/status", .method = HTTP_GET, .handler = calibrate_status_get},
         {.uri = "/api/calibrate/clear", .method = HTTP_POST, .handler = calibrate_clear_post},
+        {.uri = "/api/calibrate/cancel", .method = HTTP_POST, .handler = calibrate_cancel_post},
         {.uri = "/api/calibrate/slit", .method = HTTP_POST, .handler = calibrate_slit_post},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {

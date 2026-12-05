@@ -38,6 +38,27 @@ The ESP32-C6 on the board must run the ESP-Hosted slave firmware. Boards normall
 with it flashed. If Wi-Fi fails to start, flash it from the
 [esp-hosted-mcu](https://github.com/espressif/esp-hosted-mcu) repository.
 
+## Wi-Fi: hub or station
+
+A switch picks how the scanner does Wi-Fi when it powers up:
+
+| Switch | Mode | How to reach it |
+|---|---|---|
+| Open (default, also when nothing is wired) | **Station**: joins the network set in menuconfig | `http://<ip shown in the log>/` or `http://hsi-scanner/` |
+| Closed | **Hub**: runs its own network, `hsi-scanner` (password `hyperspectral`) | join that network, then `http://192.168.4.1/` |
+
+Wire a plain on/off switch between **GPIO32** and **GND**. The pin uses the P4's internal
+pull-up, so no resistor is needed. Check GPIO32 is free on your board's header, or pick another
+pin under menuconfig -> Hyperspectral scanner -> Wi-Fi -> Hub mode switch GPIO (-1 turns the
+switch off). "Hub mode when the switch is closed" can be unticked to swap the sense.
+
+The switch is read only at boot, so flip it and then press reset. In station mode the scanner
+still falls back to hub mode if it cannot join the network within 20 seconds, and runs as a hub
+whenever no network is set. The hub network name, password, channel and client limit are in the
+same menu. In hub mode there is no internet time server, so the web page sets the scanner's clock
+from the browser when it loads. `/api/status` reports the mode as `"wifi": "station"`, `"hub"`
+or `"hub (fallback)"`.
+
 ## Board settings to check
 
 All under `idf.py menuconfig` -> Hyperspectral scanner:

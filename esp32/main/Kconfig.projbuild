@@ -1,8 +1,23 @@
 menu "Hyperspectral scanner"
 
     menu "Wi-Fi"
+        config HSI_WIFI_MODE_GPIO
+            int "Hub mode switch GPIO (-1 for no switch)"
+            default 32
+            help
+                A switch on this pin picks the Wi-Fi mode at power-up. In hub mode
+                the scanner runs its own Wi-Fi network (an access point) and phones
+                or laptops join it directly. Otherwise it joins the network set
+                below. The pin uses the internal pull-up, so wire the switch between
+                this pin and GND. The switch is read only at boot: flip it, then
+                reset or power-cycle the board.
+        config HSI_WIFI_HUB_WHEN_CLOSED
+            bool "Hub mode when the switch is closed (pin pulled to GND)"
+            default y
+            help
+                Untick to make an open switch (pin high) select hub mode instead.
         config HSI_WIFI_SSID
-            string "Network to join (leave empty to always run an access point)"
+            string "Network to join (leave empty to always run as a hub)"
             default ""
         config HSI_WIFI_PASSWORD
             string "Network password"
@@ -11,11 +26,19 @@ menu "Hyperspectral scanner"
             string "Hostname"
             default "hsi-scanner"
         config HSI_AP_SSID
-            string "Fallback access point name"
+            string "Hub (access point) network name"
             default "hsi-scanner"
         config HSI_AP_PASSWORD
-            string "Fallback access point password (8+ characters, empty for open)"
+            string "Hub (access point) password (8+ characters, empty for open)"
             default "hyperspectral"
+        config HSI_AP_CHANNEL
+            int "Hub (access point) channel"
+            range 1 13
+            default 6
+        config HSI_AP_MAX_CLIENTS
+            int "Hub (access point) maximum clients"
+            range 1 10
+            default 4
         config HSI_NTP_SERVER
             string "NTP server"
             default "pool.ntp.org"

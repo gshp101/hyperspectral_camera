@@ -104,7 +104,7 @@ static esp_err_t status_get(httpd_req_t *req)
              "{\"camera\":%s,\"chip_id\":\"0x%04x\",\"sd\":%s,\"sd_total_mb\":%llu,\"sd_free_mb\":%llu,"
              "\"wifi\":\"%s\",\"ip\":\"%s\",\"time\":\"%s\",\"uptime_s\":%lld}",
              hsi_camera_ready() ? "true" : "false", hsi_camera_chip_id(), storage_ready() ? "true" : "false",
-             total >> 20, free_b >> 20, net_is_station() ? "station" : "access point", net_ip(), ts,
+             total >> 20, free_b >> 20, net_mode(), net_ip(), ts,
              esp_timer_get_time() / 1000000);
     return send_json(req, "200 OK", body);
 }

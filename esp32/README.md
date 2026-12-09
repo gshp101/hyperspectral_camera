@@ -203,7 +203,13 @@ right even in hub mode with no internet time server.
 
 ### 10. Take a test capture
 
-Before mounting the optics, check the camera path:
+Before mounting the optics, check the camera path. The quickest check is the **HQ camera
+check** box on the page: it says whether the sensor was found (and if not, where start-up
+stopped and which I2C addresses answered), and **Test HQ camera** shows one frame in colour
+straight away, with no SD card needed. Try it first with **Colour bars**: clean vertical
+bars mean the cable and data path work; then turn the pattern off and point it at a lit scene.
+
+To check a saved raw file on the computer as well:
 
 1. Set **Test pattern** to colour bars and press **Capture**. The file list shows
    `IMG_00001.r12` and `IMG_00001.json`.
@@ -277,6 +283,9 @@ the tools.
 
 | Problem | Fix |
 | --- | --- |
+| Viewfinder says "no USB device" after updating | Hub support is new in `sdkconfig.defaults`, and an existing `sdkconfig` keeps the old setting. Delete `esp32/sdkconfig`, then `idf.py set-target esp32p4` and build again (or turn on Component config -> USB-OTG -> Support Hubs in menuconfig). Then try the other USB-A ports or the other jumper position. |
+| HQ camera check says "I2C answered: nothing" | The sensor isn't powered or the bus is wrong: ribbon cable seated and the right way round at both ends, the camera I2C pins and power enable GPIO in menuconfig -> Hyperspectral scanner -> HQ Camera. |
+| HQ camera check: found on I2C but "no frame arrived over MIPI CSI" | I2C works but image data doesn't: reseat the ribbon cable at both ends and check the MIPI LDO settings in menuconfig. |
 | `idf.py: command not found` | ESP-IDF isn't loaded in this terminal. Run `get_idf` (or `. ~/esp/esp-idf/export.sh`). If that file doesn't exist, ESP-IDF isn't cloned yet: do step 2. `brew install` alone never provides `idf.py`. |
 | `Version solving failed: no versions of idf match >=5.5.2` (or `>=5.5`) | Your ESP-IDF is older than v5.5.2 (check with `idf.py --version`). Switch it to v5.5.5 as in step 2 under "Already have an older ESP-IDF", open a new terminal, run `get_idf`, delete `build`, `sdkconfig` and `dependencies.lock` in `esp32/`, and run `idf.py set-target esp32p4` again. |
 | `export.sh` complains about the Python environment or missing tools | Run `./install.sh esp32p4` again in `~/esp/esp-idf`. After upgrading Python with Homebrew, delete `~/.espressif/python_env` and rerun `install.sh`. |
@@ -338,7 +347,11 @@ progress. Starting with a switch already closed is refused, as on the Pi.
 
 ## USB webcam
 
-Plug the webcam into the DEV-KIT's USB-A port and set its jumper to host mode. Any
+Plug the webcam into one of the DEV-KIT's USB-A ports. The USB jumper picks which ports
+are live: one port is wired straight to the P4 and the other three go through the board's
+CH334 USB hub, and which jumper position enables which depends on the board revision (see
+Waveshare's FAQ). Either works: the firmware supports the hub. If the page says "no USB
+device", move the webcam to another port or move the jumper. Any
 UVC webcam that offers MJPEG at the configured size works (default 640x480 at 30 fps,
 menuconfig -> Hyperspectral scanner -> USB webcam). It can be plugged in or out at any time.
 
@@ -348,6 +361,10 @@ menuconfig -> Hyperspectral scanner -> USB webcam). It can be plugged in or out 
 - **Line grab:** for the scan, each frame is decoded by the P4's hardware JPEG decoder and
   its centre column is kept, as `doScan` did on the Pi. **Test line grab** on the page runs
   this once and reports the time it took.
+- **No picture?** The viewfinder box then says why: no USB device at all (port, jumper,
+  power), a USB device that isn't a webcam, or a webcam that won't open at the configured
+  size (the box lists the MJPEG sizes it offers, and the firmware falls back to the nearest
+  one). The serial log shows the same, with lines from `webcam`.
 
 ## Scanning
 
@@ -500,7 +517,8 @@ point, password `hyperspectral`, and browse to http://192.168.4.1/).
 HTTP API: `GET /api/status`, `GET /api/capture?exposure=66666&gain=1.0&pattern=0&comment=...`,
 `GET /api/files`, `GET /files/<name>`, `POST /api/time?epoch_ms=...`,
 `GET /api/motor/status`, `POST /api/motor/calibrate`, `POST /api/motor/move?angle=-45`,
-`POST /api/motor/sleep`, `GET /api/webcam/status`, `GET /api/webcam/test`,
+`POST /api/motor/sleep`, `GET /api/camera/preview?exposure=66666&gain=1.0&pattern=0` (one
+frame as a BMP, debayered and shrunk 4x, raw statistics in `X-Raw-*` headers), `GET /api/webcam/status`, `GET /api/webcam/test`,
 `POST /api/scan/start?angle=90&exposure=66666&comment=...`, `GET /api/scan/status`,
 `POST /api/scan/cancel`, `GET /api/calibration`, `POST /api/calibration/offset?col=..&row=..`,
 `POST /api/calibrate/start?step=registration|slit|smile|wavelength&exposure=0` (wavelength also
@@ -519,8 +537,9 @@ python3 tools/read_raw.py IMG_00001.json --window 466 198 738 786   # Pi calibra
 
 ## First bring-up checklist
 
-1. Serial log shows `found IMX477, chip id 0x0477`. If not: cable orientation, the enable
-   GPIO, and the I2C pins.
+1. Serial log shows `found IMX477, chip id 0x0477`, and the page's HQ camera check says
+   the sensor was found. If not: cable orientation, the enable GPIO, and the I2C pins (the
+   check lists which I2C addresses answered).
 2. Capture with the colour-bar test pattern. The PNG preview should show clean vertical
    bars. Scrambled bars mean the byte order needs fixing (try `--swap-words`).
 3. Capture a real scene at 66666 us and compare with a Pi capture of the same scene.

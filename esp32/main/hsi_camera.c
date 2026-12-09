@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -33,7 +34,26 @@ static struct {
     volatile int64_t done_time;
     hsi_capture_params_t current;
     uint32_t applied_exposure_us;
+    // diagnostics: where start-up stopped, and which I2C addresses answered
+    const char *stage;
+    esp_err_t init_err;
+    char i2c_found[64];
+    uint32_t frames_ok, frames_failed;
 } s;
+
+// Lists the 7-bit addresses that answer on the camera I2C bus, e.g. "0x1a 0x50".
+static void scan_i2c(i2c_master_bus_handle_t bus)
+{
+    size_t o = 0;
+    s.i2c_found[0] = 0;
+    for (uint16_t a = 0x08; a < 0x78; a++) {
+        if (i2c_master_probe(bus, a, 20) == ESP_OK && o + 6 < sizeof(s.i2c_found)) {
+            o += snprintf(s.i2c_found + o, sizeof(s.i2c_found) - o, "%s0x%02x", o ? " " : "", a);
+        }
+    }
+    ESP_LOGI(TAG, "I2C devices on the camera bus (SDA %d, SCL %d): %s", CONFIG_HSI_CAM_I2C_SDA,
+             CONFIG_HSI_CAM_I2C_SCL, o ? s.i2c_found : "none");
+}
 
 static bool IRAM_ATTR on_trans_finished(esp_cam_ctlr_handle_t handle, esp_cam_ctlr_trans_t *trans, void *user_data)
 {
@@ -46,8 +66,20 @@ static bool IRAM_ATTR on_trans_finished(esp_cam_ctlr_handle_t handle, esp_cam_ct
     return woken == pdTRUE;
 }
 
+static esp_err_t camera_init(void);
+
 esp_err_t hsi_camera_init(void)
 {
+    s.init_err = camera_init();
+    if (s.init_err != ESP_OK) {
+        ESP_LOGE(TAG, "camera start-up stopped at \"%s\": %s", s.stage, esp_err_to_name(s.init_err));
+    }
+    return s.init_err;
+}
+
+static esp_err_t camera_init(void)
+{
+    s.stage = "MIPI PHY power (LDO)";
     // MIPI CSI PHY supply from the P4's internal LDO.
     esp_ldo_channel_handle_t ldo = NULL;
     esp_ldo_channel_config_t ldo_cfg = {
@@ -56,6 +88,7 @@ esp_err_t hsi_camera_init(void)
     };
     ESP_RETURN_ON_ERROR(esp_ldo_acquire_channel(&ldo_cfg, &ldo), TAG, "MIPI LDO");
 
+    s.stage = "I2C bus";
     i2c_master_bus_handle_t bus = NULL;
     i2c_master_bus_config_t bus_cfg = {
         .i2c_port = CONFIG_HSI_CAM_I2C_PORT,
@@ -72,15 +105,20 @@ esp_err_t hsi_camera_init(void)
         .scl_speed_hz = 400000,
         .enable_gpio = CONFIG_HSI_CAM_ENABLE_GPIO,
     };
-    ESP_RETURN_ON_ERROR(imx477_new(&sensor_cfg, &s.sensor), TAG, "IMX477 not found; check cable, power enable and I2C pins");
+    s.stage = "IMX477 on I2C (address 0x1a, chip id 0x0477)";
+    esp_err_t err = imx477_new(&sensor_cfg, &s.sensor);
+    scan_i2c(bus);   // after imx477_new, which powers the camera up if an enable pin is set
+    ESP_RETURN_ON_ERROR(err, TAG, "IMX477 not found; check cable, power enable and I2C pins");
     imx477_read_chip_id(s.sensor, &s.chip_id);
 
     // Same mode and orientation as the Pi scanner (2028x1080, rotated 180 degrees),
     // so the calibration window from the Pi still applies.
+    s.stage = "sensor mode registers";
     ESP_RETURN_ON_ERROR(imx477_set_mode(s.sensor, IMX477_MODE_2028x1080), TAG, "mode");
     imx477_get_mode_info(IMX477_MODE_2028x1080, &s.mode);
     ESP_RETURN_ON_ERROR(imx477_set_orientation(s.sensor, CONFIG_HSI_CAM_ROTATE_180, CONFIG_HSI_CAM_ROTATE_180), TAG, "flip");
 
+    s.stage = "MIPI CSI controller";
     esp_cam_ctlr_csi_config_t csi_cfg = {
         .ctlr_id = 0,
         .h_res = s.mode.width,
@@ -96,6 +134,7 @@ esp_err_t hsi_camera_init(void)
     ESP_RETURN_ON_ERROR(esp_cam_new_csi_ctlr(&csi_cfg, &s.csi), TAG, "CSI controller");
 
     // RAW data straight to memory: the ISP is bypassed but must still be set up.
+    s.stage = "ISP";
     esp_isp_processor_cfg_t isp_cfg = {
         .clk_hz = 80 * 1000 * 1000,
         .input_data_source = ISP_INPUT_DATA_SOURCE_CSI,
@@ -110,6 +149,7 @@ esp_err_t hsi_camera_init(void)
     ESP_RETURN_ON_ERROR(esp_isp_new_processor(&isp_cfg, &s.isp), TAG, "ISP");
     ESP_RETURN_ON_ERROR(esp_isp_enable(s.isp), TAG, "ISP enable");
 
+    s.stage = "frame buffer";
     s.done = xSemaphoreCreateBinary();
     esp_cam_ctlr_evt_cbs_t cbs = {
         // No on_get_new_trans: the driver then takes buffers from esp_cam_ctlr_receive()'s
@@ -128,9 +168,11 @@ esp_err_t hsi_camera_init(void)
     imx477_set_analog_gain(s.sensor, s.current.analog_gain);
     imx477_set_test_pattern(s.sensor, s.current.pattern);
 
+    s.stage = "start streaming";
     ESP_RETURN_ON_ERROR(esp_cam_ctlr_start(s.csi), TAG, "CSI start");
     ESP_RETURN_ON_ERROR(imx477_stream(s.sensor, true), TAG, "stream on");
 
+    s.stage = "running";
     s.ready = true;
     ESP_LOGI(TAG, "camera ready: %ux%u RAW12, %u byte frames, bayer %s",
              s.mode.width, s.mode.height, (unsigned)s.buf_len, imx477_bayer_order(s.sensor));
@@ -145,6 +187,18 @@ bool hsi_camera_ready(void)
 uint16_t hsi_camera_chip_id(void)
 {
     return s.chip_id;
+}
+
+void hsi_camera_diag(hsi_camera_diag_t *d)
+{
+    *d = (hsi_camera_diag_t){
+        .ready = s.ready,
+        .stage = s.stage ? s.stage : "not started",
+        .error = esp_err_to_name(s.init_err),
+        .i2c_found = s.i2c_found,
+        .frames_ok = s.frames_ok,
+        .frames_failed = s.frames_failed,
+    };
 }
 
 static esp_err_t grab_one(uint32_t timeout_ms)
@@ -179,8 +233,14 @@ esp_err_t hsi_camera_capture(const hsi_capture_params_t *params, hsi_frame_t *fr
     // Allow two frame times plus margin per grab.
     uint32_t timeout_ms = 2 * (s.applied_exposure_us / 1000) + 500;
     for (int i = 0; i <= settle; i++) {
-        ESP_RETURN_ON_ERROR(grab_one(timeout_ms), TAG, "frame %d", i);
+        esp_err_t err = grab_one(timeout_ms);
+        if (err != ESP_OK) {
+            s.frames_failed++;
+            ESP_LOGE(TAG, "no frame from the sensor over MIPI CSI (%s)", esp_err_to_name(err));
+            return err;
+        }
     }
+    s.frames_ok++;
     esp_cache_msync(s.buf, s.buf_len, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
 
     *frame = (hsi_frame_t){

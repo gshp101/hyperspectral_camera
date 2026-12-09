@@ -9,6 +9,11 @@
 
 esp_err_t webcam_init(void);
 bool webcam_connected(void);
+// Diagnostics for the web page: a one-line state ("no USB device", "streaming ..."),
+// the MJPEG sizes the camera offers, and how many USB devices are enumerated.
+const char *webcam_state(void);
+const char *webcam_formats(void);
+int webcam_usb_devices(void);
 void webcam_get_info(uint16_t *width, uint16_t *height, float *fps, uint32_t *frames);
 
 // Copies the newest JPEG frame newer than *seq into buf (waits up to timeout_ms).

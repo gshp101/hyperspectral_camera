@@ -5,5 +5,6 @@ dependencies:
   # esp_hosted carries it over SDIO to the ESP32-C6 on the board.
   espressif/esp_wifi_remote: ">=1.0"
   espressif/esp_hosted: ">=2.0"
-  # UVC (USB video class) host driver for the webcam
-  espressif/usb_host_uvc: "^2.4"
+  # UVC (USB video class) host driver for the webcam. 2.6.1 fixes isochronous
+  # webcams that opened but never delivered a frame, and lists frame sizes.
+  espressif/usb_host_uvc: "^2.6.1"

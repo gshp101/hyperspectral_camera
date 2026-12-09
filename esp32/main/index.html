@@ -20,7 +20,7 @@
 <fieldset>
   <legend>Viewfinder (USB webcam)</legend>
   <div id="vfwrap" style="position:relative; display:inline-block; max-width:100%">
-    <img id="vf" alt="webcam viewfinder" style="display:block; max-width:100%">
+    <img id="vf" alt="" style="display:block; max-width:100%">
     <div id="bandTop" style="position:absolute; left:0; right:0; border-top:2px solid red"></div>
     <div id="bandBottom" style="position:absolute; left:0; right:0; border-top:2px solid red"></div>
     <div id="target" style="position:absolute; display:none; border:2px solid red; border-radius:50%; box-sizing:border-box"></div>
@@ -28,9 +28,28 @@
       <polyline fill="none" stroke="lime" stroke-width="2"></polyline>
     </svg>
   </div>
+  <div id="vfMsg" style="font-family:monospace; background:#fff3cd; padding:8px; display:none"></div>
   <div id="slitNote" style="font-size:small"></div>
-  <div><button id="webcamTest">Test line grab</button> <span id="webcamInfo"></span></div>
+  <div><button id="webcamTest">Test line grab</button> <span id="webcamInfo"></span> <span id="webcamTestResult"></span></div>
   <div><button id="setOffset">Set target offset</button> <span id="calInfo"></span></div>
+</fieldset>
+
+<fieldset>
+  <legend>HQ camera check</legend>
+  <p style="margin-top:0">Takes one frame from the HQ camera and shows it in colour, shrunk 4 times and
+  brightened. Nothing is saved. Use the colour bars test pattern to check the cable and data
+  path without needing a lens or light.</p>
+  <label for="pvExposure">Exposure (µs)</label> <input id="pvExposure" type="number" value="66666" min="100" max="1000000"><br>
+  <label for="pvGain">Analogue gain</label> <input id="pvGain" type="number" value="1.0" step="0.1" min="1" max="22"><br>
+  <label for="pvPattern">Test pattern</label>
+  <select id="pvPattern">
+    <option value="0">Off (real image)</option>
+    <option value="2">Colour bars</option>
+    <option value="3">Grey bars</option>
+  </select><br>
+  <button id="pvTake">Test HQ camera</button>
+  <div id="pvInfo" style="white-space:pre-wrap; font-family:monospace; background:#f3f3f3; padding:8px; margin-top:4px">checking…</div>
+  <img id="pvImg" alt="" style="display:none; max-width:100%; margin-top:4px">
 </fieldset>
 
 <fieldset>
@@ -236,23 +255,105 @@ document.getElementById('vf').onclick = async (ev) => {
   }
 };
 loadCalibration();
+// Polls the webcam state and (re)starts the MJPEG stream whenever the webcam starts streaming.
+let vfStreaming = false;
 async function startViewfinder() {
-  const r = await fetch('/api/webcam/status');
-  const w = await r.json();
+  let w;
+  try {
+    const r = await fetch('/api/webcam/status');
+    w = await r.json();
+  } catch (e) {
+    return;
+  }
   band = [w.band_top, w.band_bottom];
-  document.getElementById('webcamInfo').textContent =
-    w.connected ? `${w.width}x${w.height} at ${w.fps} fps` : 'no webcam connected';
   const img = document.getElementById('vf');
-  img.onload = placeBand;
-  img.src = `${location.protocol}//${location.hostname}:${w.stream_port}/webcam`;
+  const msg = document.getElementById('vfMsg');
+  const live = w.connected && w.frames > 0;
+  document.getElementById('webcamInfo').textContent = w.connected
+    ? `${w.width}x${w.height} at ${w.fps} fps, ${w.frames} frames received`
+    : '';
+  if (!live) {
+    let t = 'No viewfinder picture: ' + w.state + `\nUSB devices seen: ${w.usb_devices}`;
+    if (w.mjpeg_sizes) t += `\nWebcam MJPEG sizes: ${w.mjpeg_sizes}`;
+    if (w.connected && w.frames === 0) t = 'Webcam is open but no frames have arrived yet.\n' + t;
+    msg.textContent = t;
+    msg.style.display = 'block';
+    if (vfStreaming) {
+      img.removeAttribute('src');
+      vfStreaming = false;
+    }
+    return;
+  }
+  msg.style.display = 'none';
+  if (!vfStreaming) {
+    vfStreaming = true;
+    img.onload = placeBand;
+    img.onerror = () => { vfStreaming = false; };
+    img.src = `${location.protocol}//${location.hostname}:${w.stream_port}/webcam?t=${Date.now()}`;
+  }
 }
+setInterval(startViewfinder, 2000);
 window.addEventListener('resize', placeBand);
 setInterval(placeBand, 1000);
 document.getElementById('webcamTest').onclick = async () => {
   const r = await fetch('/api/webcam/test');
-  document.getElementById('webcamInfo').textContent = JSON.stringify(await r.json());
+  document.getElementById('webcamTestResult').textContent = JSON.stringify(await r.json());
 };
 startViewfinder();
+
+// ---- HQ camera check ----
+async function showCameraStatus() {
+  const el = document.getElementById('pvInfo');
+  try {
+    const st = await (await fetch('/api/status')).json();
+    if (st.camera) {
+      el.textContent = `Sensor found (chip id ${st.chip_id}) and running.` +
+        ` Frames captured ${st.camera_frames_ok}, failed ${st.camera_frames_failed}.`;
+    } else {
+      el.textContent = `Camera NOT working: start-up stopped at "${st.camera_stage}" (${st.camera_error}).\n` +
+        `I2C addresses that answered: ${st.camera_i2c_found || 'none'}` +
+        (st.camera_i2c_found ? '' : '\nNothing answers on I2C: check the ribbon cable (contacts facing the right way at both ends), ' +
+          'the I2C pins in menuconfig, and the camera power enable pin.');
+    }
+  } catch (e) {
+    el.textContent = 'unreachable';
+  }
+}
+showCameraStatus();
+document.getElementById('pvTake').onclick = async () => {
+  const el = document.getElementById('pvInfo');
+  const img = document.getElementById('pvImg');
+  const q = new URLSearchParams({
+    exposure: document.getElementById('pvExposure').value,
+    gain: document.getElementById('pvGain').value,
+    pattern: document.getElementById('pvPattern').value,
+  });
+  el.textContent = 'capturing…';
+  try {
+    const r = await fetch('/api/camera/preview?' + q);
+    if (!r.ok) {
+      const j = await r.json().catch(() => ({error: r.statusText}));
+      el.textContent = 'Failed: ' + j.error;
+      img.style.display = 'none';
+      return;
+    }
+    const h = (k) => r.headers.get(k);
+    const blob = await r.blob();
+    if (img.src) URL.revokeObjectURL(img.src);
+    img.src = URL.createObjectURL(blob);
+    img.style.display = 'block';
+    const sat = parseFloat(h('X-Saturated-Pct'));
+    const mean = parseFloat(h('X-Raw-Mean'));
+    let hint = '';
+    if (sat > 1) hint = '\nOver-exposed: lower the exposure.';
+    else if (mean < 300) hint = '\nVery dark (near the black level of 256): more light or a longer exposure.';
+    el.textContent = `OK: frame in ${h('X-Capture-Ms')} ms, exposure ${h('X-Exposure-Us')} µs, Bayer ${h('X-Bayer')}\n` +
+      `raw values (0-4095): min ${h('X-Raw-Min')}, mean ${h('X-Raw-Mean')}, max ${h('X-Raw-Max')}, ` +
+      `${h('X-Saturated-Pct')}% saturated` + hint;
+  } catch (e) {
+    el.textContent = 'Failed: ' + e;
+  }
+};
 let lastCalState = '';
 async function refreshCalSteps() {
   try {

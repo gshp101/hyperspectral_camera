@@ -7,7 +7,7 @@ the project's port plan document. This folder is an ESP-IDF project.
 HQ Camera (Sony IMX477) raw capture, the scan motor with limit-switch calibration, the USB
 webcam viewfinder and line grab, the scan loop, files on the microSD card, the Pi
 calibration file, and on-device registration and smile calibration. It is all controlled
-over Wi-Fi. It builds for the ESP32-P4 but has not been run on hardware yet.
+over Wi-Fi. New to ESP-IDF? Start at [Install, build and run](#install-build-and-run). It builds for the ESP32-P4 but has not been run on hardware yet.
 
 ## Hardware
 
@@ -20,19 +20,261 @@ over Wi-Fi. It builds for the ESP32-P4 but has not been run on hardware yet.
 | A4988 stepper driver | Kept from the Pi build (milestone 3) |
 | 5 V 3 A USB-C supply | Board, camera and webcam |
 
-## Build and flash
+## Install, build and run
 
-Needs ESP-IDF v5.5 or newer ([install guide](https://docs.espressif.com/projects/esp-idf/en/stable/esp32p4/get-started/)).
+This walks through everything from a computer with nothing installed to a scan on the card.
+It is written for macOS; Linux and Windows differences are at the end of each step and in
+[Linux and Windows](#linux-and-windows).
+
+### 1. Install the tools (macOS)
+
+ESP-IDF is Espressif's build system. It is not a Homebrew package: `brew install` only
+installs what it needs, and `idf.py` comes from cloning ESP-IDF itself (step 2).
+
+Install Homebrew from <https://brew.sh> if you don't have it, then:
 
 ```sh
-cd esp32
-idf.py set-target esp32p4
-idf.py menuconfig        # Hyperspectral scanner -> Wi-Fi: set your network
-idf.py build flash monitor
+xcode-select --install                 # compilers and git, if not already installed
+brew install cmake ninja dfu-util python3 git
 ```
 
-The first build downloads `esp_wifi_remote`, `esp_hosted` and `usb_host_uvc` from the
-Espressif component registry.
+On an Apple silicon Mac, if `install.sh` in step 2 reports a tool that won't run (`bad CPU
+type in executable`), install Rosetta 2 with `softwareupdate --install-rosetta --agree-to-license`
+and run it again.
+
+### 2. Get ESP-IDF
+
+This project needs ESP-IDF **v5.5**. It has been built with v5.5.1; any later v5.5.x
+release is fine. ESP-IDF v6.0 has not been tried.
+
+```sh
+mkdir -p ~/esp
+cd ~/esp
+git clone -b v5.5.1 --recursive https://github.com/espressif/esp-idf.git
+cd esp-idf
+./install.sh esp32p4
+```
+
+`--recursive` matters: without it the submodules are missing and the build fails in
+odd ways. If you already cloned without it, run `git submodule update --init --recursive`
+inside `esp-idf`. `install.sh` downloads the compiler and a Python environment into
+`~/.espressif` and takes several minutes.
+
+### 3. Load ESP-IDF in your terminal
+
+`install.sh` does not put `idf.py` on your path. Every new terminal window needs:
+
+```sh
+. ~/esp/esp-idf/export.sh
+```
+
+To make that one word, add an alias to `~/.zshrc` (the default shell on macOS; use
+`~/.bashrc` for bash):
+
+```sh
+echo "alias get_idf='. ~/esp/esp-idf/export.sh'" >> ~/.zshrc
+source ~/.zshrc
+```
+
+Then type `get_idf` in each new terminal before using `idf.py`. Check it worked:
+
+```sh
+idf.py --version          # should print ESP-IDF v5.5.1
+```
+
+### 4. Get this project
+
+```sh
+cd ~                       # or wherever you keep code
+git clone https://github.com/gshp101/hyperspectral_camera.git
+cd hyperspectral_camera/esp32
+```
+
+### 5. Set the target and configure
+
+```sh
+idf.py set-target esp32p4
+idf.py menuconfig
+```
+
+`set-target` is needed once (it is also in `sdkconfig.defaults`, but running it makes sure
+the build folder is set up for the P4). It creates the `sdkconfig` file that holds your
+settings; it is not in git, so your Wi-Fi password stays on your computer.
+
+In menuconfig, use the arrow keys and Enter to move, Space to tick, `S` to save and `Q`
+to quit. Go to **Hyperspectral scanner** and set:
+
+- **Wi-Fi -> Network to join** and **Network password**: your home or lab Wi-Fi. It must be
+  a **2.4 GHz** network: the ESP32-C6 has no 5 GHz radio. Leave the network empty to have the scanner always run
+  its own Wi-Fi network instead (see step 9).
+- **Wi-Fi -> POSIX time zone**: for example `PST8PDT,M3.2.0,M11.1.0` for US Pacific,
+  `EST5EDT,M3.2.0,M11.1.0` for US Eastern, `GMT0BST,M3.5.0/1,M10.5.0` for the UK.
+- **Scan motor**, **HQ Camera** and **USB webcam** pins: see [Board settings to
+  check](#board-settings-to-check) and [Motor wiring](#motor-wiring) below. The defaults
+  are fine for a first build.
+
+### 6. Build
+
+```sh
+idf.py build
+```
+
+The first build needs internet: it downloads `esp_wifi_remote`, `esp_hosted` and
+`usb_host_uvc` from the Espressif component registry into `managed_components/`, then
+compiles everything (a few minutes the first time, seconds after that). It ends with
+`Project build complete`.
+
+### 7. Connect the board and find its serial port
+
+Plug the DEV-KIT into the Mac with a USB-C **data** cable (some charging cables have no
+data wires) on the board's USB-C port marked for UART/programming. Then list the serial
+ports:
+
+```sh
+ls /dev/cu.*
+```
+
+Run it once with the board unplugged and once plugged in; the new entry is the board.
+It is usually `/dev/cu.usbmodem…` or `/dev/cu.wchusbserial…`. Always use the `cu.`
+name on a Mac, not the `tty.` one, which can hang.
+
+### 8. Flash and watch the log
+
+```sh
+idf.py -p /dev/cu.usbmodem1101 flash monitor      # use your port from step 7
+```
+
+`flash` writes the firmware; `monitor` then shows the board's log. Quit the monitor with
+**Ctrl+]**. If the port is busy, close anything else that has it open (another monitor,
+the Arduino IDE, a serial terminal). If flashing cannot connect, hold **BOOT**, press and
+release **RESET**, release **BOOT**, and try again.
+
+A good boot ends with lines like:
+
+```
+found IMX477, chip id 0x0477
+joined "MyWiFi", browse to http://192.168.1.57/
+ready at http://192.168.1.57/
+```
+
+Errors such as `SD card not available`, `camera not available` or `webcam (USB host) not
+available` name the part to check; the rest of the scanner still starts without it.
+After the first flash you can rebuild and reflash in one go with
+`idf.py -p <port> build flash monitor`.
+
+### 9. Connect to the scanner over Wi-Fi
+
+The scanner runs in one of two modes:
+
+- **Station** (joins your network): used when a network is set in menuconfig. The log
+  prints the address, for example `http://192.168.1.57/`. Open it in a browser on any
+  computer or phone on the same network. Your router may also let you use
+  `http://hsi-scanner/` (the hostname set in menuconfig), but that depends on the router.
+- **Hub** (its own access point): used when no network is set, or when it cannot join
+  the network within 20 seconds (the log says `falling back to access point`). Join the
+  Wi-Fi network `hsi-scanner` with password `hyperspectral`, then browse to
+  <http://192.168.4.1/>. The name and password are under menuconfig -> Hyperspectral
+  scanner -> Wi-Fi. Your computer has no internet while it is on this network.
+
+You don't need the USB cable once you know the address; any 5 V 3 A USB-C supply will do.
+Without the cable, use the address from the last time, or check your router's device list.
+
+The page sets the scanner's clock from your browser each time it loads, so file times are
+right even in hub mode with no internet time server.
+
+### 10. Take a test capture
+
+Before mounting the optics, check the camera path:
+
+1. Set **Test pattern** to colour bars and press **Capture**. The file list shows
+   `IMG_00001.r12` and `IMG_00001.json`.
+2. Download both (click them in the file list) and check them on the computer:
+
+   ```sh
+   python3 -m pip install numpy pillow       # once
+   python3 tools/read_raw.py IMG_00001.json  # writes a PNG preview next to it
+   ```
+
+   Clean vertical bars mean the camera works. Then turn the test pattern off and capture
+   a real scene. The rest of the [First bring-up checklist](#first-bring-up-checklist)
+   covers the motor, webcam and scan.
+
+### 11. Run a scan
+
+1. Copy the Pi calibration to the card if you have one (see [Calibration from the
+   Pi](#calibration-from-the-pi)).
+2. On the page, press **Calibrate** under the motor once after power-up (Start scan does
+   it for you if you forget).
+3. Point the scanner, check the viewfinder, and press **Start scan**. Try a small angle
+   (5 degrees) first. A full 90 degree scan is about 800 frames and takes a few minutes;
+   the page shows progress, and **Cancel** stops it with a readable partial file.
+
+### 12. Get the data off the card
+
+Two ways:
+
+- **Over Wi-Fi:** click the files in the page's file list, or fetch them from a terminal:
+
+  ```sh
+  curl -O http://192.168.1.57/files/SCAN_00001.hsi
+  ```
+
+  A 256 MB scan takes a while over Wi-Fi; the card is faster for big files.
+- **From the card:** power the scanner off, take the microSD card out and put it in the
+  computer (with an adapter if needed). Everything is in the `hsi/` folder: scans
+  (`SCAN_nnnnn.hsi` and the `_ov0/1/2.jpg` overview frames), single captures
+  (`IMG_nnnnn.r12` + `.json`), `index.csv`, `calibration.json` and the calibration shots.
+  Eject the card properly before removing it, and don't pull it from the scanner while a
+  scan or capture is running.
+
+Then read scans on the computer as described in [Scanning](#scanning):
+
+```sh
+python3 -m pip install numpy pillow matplotlib   # once
+python3 tools/read_scan.py SCAN_00001.hsi
+```
+
+### Linux and Windows
+
+**Linux** (Ubuntu/Debian): install the prerequisites, then do steps 2 to 12 the same way.
+
+```sh
+sudo apt-get install git wget flex bison gperf python3 python3-pip python3-venv \
+  cmake ninja-build ccache libffi-dev libssl-dev dfu-util libusb-1.0-0
+sudo usermod -a -G dialout $USER      # serial port access; log out and back in after
+```
+
+The serial port is `/dev/ttyACM0` or `/dev/ttyUSB0` (`ls /dev/ttyACM* /dev/ttyUSB*`).
+Put the `get_idf` alias in `~/.bashrc`.
+
+**Windows:** use Espressif's [ESP-IDF Windows
+installer](https://docs.espressif.com/projects/esp-idf/en/v5.5.1/esp32p4/get-started/windows-setup.html)
+and choose v5.5.1 and the ESP32-P4 target. It installs everything and adds an "ESP-IDF 5.5
+PowerShell" shortcut; run `idf.py` from that window (no `export.sh` step). The port is
+`COM3` or similar: check Device Manager -> Ports. Use `python` in place of `python3` for
+the tools.
+
+### Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| `idf.py: command not found` | ESP-IDF isn't loaded in this terminal. Run `get_idf` (or `. ~/esp/esp-idf/export.sh`). If that file doesn't exist, ESP-IDF isn't cloned yet: do step 2. `brew install` alone never provides `idf.py`. |
+| `export.sh` complains about the Python environment or missing tools | Run `./install.sh esp32p4` again in `~/esp/esp-idf`. After upgrading Python with Homebrew, delete `~/.espressif/python_env` and rerun `install.sh`. |
+| `get_idf: command not found` | The alias isn't loaded yet: open a new terminal, or `source ~/.zshrc`. |
+| Build fails on a missing submodule or header inside `esp-idf` | Run `git submodule update --init --recursive` in `~/esp/esp-idf`. |
+| Build fails downloading components | The first build needs internet access to `components.espressif.com`. Retry on another network if a firewall blocks it. |
+| Build complains the target is wrong, or odd config errors after changing ESP-IDF | `idf.py fullclean`, then `idf.py set-target esp32p4` and build again. |
+| No new `/dev/cu.*` port appears | Try another cable (it must carry data) and the other USB-C port on the board. Avoid USB hubs while testing. If the port shows as `wchusbserial` and still won't open, install the WCH CH34x driver from wch-ic.com. |
+| `Resource busy` or `Permission denied` on the port | Another program has it open: quit other monitors, the Arduino IDE or `screen`. On Linux, add yourself to `dialout` (above). |
+| `Failed to connect` / `No serial data received` while flashing | Hold **BOOT**, tap **RESET**, release **BOOT**, and flash again. Lower the speed with `-b 115200`. |
+| Flash refuses because of the chip revision | Don't use `--force`. In menuconfig -> Component config -> Hardware Settings -> Chip revision, pick the setting that matches your chip (the error names its revision), then `idf.py fullclean build flash`. |
+| Monitor shows garbage | Exit with Ctrl+] and start it with `idf.py -p <port> monitor`; it picks the right speed. |
+| Log stops at `wifi init (is the C6 running ESP-Hosted slave firmware?)` | The ESP32-C6 needs the ESP-Hosted firmware (see below). |
+| `could not join "…", falling back to access point` | Wrong network name or password (both are case-sensitive), a 5 GHz-only network, or out of range. Fix it in menuconfig and reflash, or use hub mode. |
+| Page won't load in station mode | The computer must be on the same network as the scanner. Some guest networks block devices from seeing each other. |
+| `SD card not available` | Card not inserted, not FAT32/exFAT, or faulty. Format it on the computer (FAT32 up to 32 GB, exFAT above) and try again. |
+
+### ESP32-C6 Wi-Fi firmware
 
 The ESP32-C6 on the board must run the ESP-Hosted slave firmware. Boards normally ship
 with it flashed. If Wi-Fi fails to start, flash it from the

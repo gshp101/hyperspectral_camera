@@ -44,13 +44,15 @@ and run it again.
 
 ### 2. Get ESP-IDF
 
-This project needs ESP-IDF **v5.5**. It has been built with v5.5.1; any later v5.5.x
-release is fine. ESP-IDF v6.0 has not been tried.
+This project needs ESP-IDF **v5.5.5** (v5.5.2 or a later v5.5.x also works). Current
+boards have revision 3 ESP32-P4 chips, and v5.5.1 and older can only build for revision 1
+chips: flashing a revision 3 board then fails (see Troubleshooting).
+ESP-IDF v6.0 has not been tried.
 
 ```sh
 mkdir -p ~/esp
 cd ~/esp
-git clone -b v5.5.1 --recursive https://github.com/espressif/esp-idf.git
+git clone -b v5.5.5 --recursive https://github.com/espressif/esp-idf.git
 cd esp-idf
 ./install.sh esp32p4
 ```
@@ -61,18 +63,19 @@ inside `esp-idf`. `install.sh` downloads the compiler and a Python environment i
 `~/.espressif` and takes several minutes.
 
 **Already have an older ESP-IDF** (for example v5.4) in `~/esp/esp-idf`? Switch that clone
-to v5.5.1 rather than cloning again:
+to v5.5.5 rather than cloning again:
 
 ```sh
 cd ~/esp/esp-idf
 git fetch --tags
-git checkout v5.5.1
+git checkout v5.5.5
 git submodule update --init --recursive
 ./install.sh esp32p4                 # installs the v5.5 compiler and Python packages
 ```
 
 Then open a **new** terminal, run `get_idf` (step 3) and check `idf.py --version` says
-v5.5.1. If you had already tried to build this project with the old version, clear its
+v5.5.5. The same steps move an older v5.5 (such as v5.5.1) to v5.5.5. If you had already
+tried to build this project with the old version, clear its
 leftovers once in `hyperspectral_camera/esp32`: `rm -rf build sdkconfig dependencies.lock`
 (this resets your menuconfig settings, so set Wi-Fi again in step 5).
 
@@ -95,7 +98,7 @@ source ~/.zshrc
 Then type `get_idf` in each new terminal before using `idf.py`. Check it worked:
 
 ```sh
-idf.py --version          # should print ESP-IDF v5.5.1
+idf.py --version          # should print ESP-IDF v5.5.5
 ```
 
 ### 4. Get this project
@@ -264,8 +267,8 @@ The serial port is `/dev/ttyACM0` or `/dev/ttyUSB0` (`ls /dev/ttyACM* /dev/ttyUS
 Put the `get_idf` alias in `~/.bashrc`.
 
 **Windows:** use Espressif's [ESP-IDF Windows
-installer](https://docs.espressif.com/projects/esp-idf/en/v5.5.1/esp32p4/get-started/windows-setup.html)
-and choose v5.5.1 and the ESP32-P4 target. It installs everything and adds an "ESP-IDF 5.5
+installer](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32p4/get-started/windows-setup.html)
+and choose v5.5.5 and the ESP32-P4 target. It installs everything and adds an "ESP-IDF 5.5
 PowerShell" shortcut; run `idf.py` from that window (no `export.sh` step). The port is
 `COM3` or similar: check Device Manager -> Ports. Use `python` in place of `python3` for
 the tools.
@@ -275,7 +278,7 @@ the tools.
 | Problem | Fix |
 | --- | --- |
 | `idf.py: command not found` | ESP-IDF isn't loaded in this terminal. Run `get_idf` (or `. ~/esp/esp-idf/export.sh`). If that file doesn't exist, ESP-IDF isn't cloned yet: do step 2. `brew install` alone never provides `idf.py`. |
-| `Version solving failed: no versions of idf match >=5.5` | Your ESP-IDF is older than v5.5 (check with `idf.py --version`). Switch it to v5.5.1 as in step 2 under "Already have an older ESP-IDF", open a new terminal, run `get_idf`, delete `build`, `sdkconfig` and `dependencies.lock` in `esp32/`, and run `idf.py set-target esp32p4` again. |
+| `Version solving failed: no versions of idf match >=5.5.2` (or `>=5.5`) | Your ESP-IDF is older than v5.5.2 (check with `idf.py --version`). Switch it to v5.5.5 as in step 2 under "Already have an older ESP-IDF", open a new terminal, run `get_idf`, delete `build`, `sdkconfig` and `dependencies.lock` in `esp32/`, and run `idf.py set-target esp32p4` again. |
 | `export.sh` complains about the Python environment or missing tools | Run `./install.sh esp32p4` again in `~/esp/esp-idf`. After upgrading Python with Homebrew, delete `~/.espressif/python_env` and rerun `install.sh`. |
 | `get_idf: command not found` | The alias isn't loaded yet: open a new terminal, or `source ~/.zshrc`. |
 | Build fails on a missing submodule or header inside `esp-idf` | Run `git submodule update --init --recursive` in `~/esp/esp-idf`. |
@@ -284,7 +287,8 @@ the tools.
 | No new `/dev/cu.*` port appears | Try another cable (it must carry data) and the other USB-C port on the board. Avoid USB hubs while testing. If the port shows as `wchusbserial` and still won't open, install the WCH CH34x driver from wch-ic.com. |
 | `Resource busy` or `Permission denied` on the port | Another program has it open: quit other monitors, the Arduino IDE or `screen`. On Linux, add yourself to `dialout` (above). |
 | `Failed to connect` / `No serial data received` while flashing | Hold **BOOT**, tap **RESET**, release **BOOT**, and flash again. Lower the speed with `-b 115200`. |
-| Flash refuses because of the chip revision | Don't use `--force`. In menuconfig -> Component config -> Hardware Settings -> Chip revision, pick the setting that matches your chip (the error names its revision), then `idf.py fullclean build flash`. |
+| `bootloader/bootloader.bin requires chip revision in range v0.1 - v1.99 (this chip is revision v3.2)` | The firmware was built for revision 1 chips, and your board has a revision 3 chip. This happens with ESP-IDF v5.5.1 and older, which can't build for revision 3. Don't use `--force`. Switch ESP-IDF to v5.5.5 as in step 2, open a new terminal, run `get_idf`, delete `build`, `sdkconfig` and `dependencies.lock` in `esp32/`, then `idf.py set-target esp32p4` and build and flash again. `sdkconfig.defaults` then builds for revision v3.0 and later. |
+| Flash refuses a revision 1 chip (`requires chip revision in range v3.0 - v3.99`) | Older boards have revision 1 chips. In menuconfig -> Component config -> Hardware Settings -> Chip revision, tick "Select ESP32-P4 revisions <3.0" and pick Rev v1.0 as the minimum, then `idf.py fullclean build flash`. |
 | Monitor shows garbage | Exit with Ctrl+] and start it with `idf.py -p <port> monitor`; it picks the right speed. |
 | Log stops at `wifi init (is the C6 running ESP-Hosted slave firmware?)` | The ESP32-C6 needs the ESP-Hosted firmware (see below). |
 | `could not join "…", falling back to access point` | Wrong network name or password (both are case-sensitive), a 5 GHz-only network, or out of range. Fix it in menuconfig and reflash, or use hub mode. |

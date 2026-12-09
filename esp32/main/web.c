@@ -14,6 +14,7 @@
 #include "esp_timer.h"
 #include "sdkconfig.h"
 #include "hsi_camera.h"
+#include "raw12.h"
 #include "stepper.h"
 #include "webcam.h"
 #include "scan.h"
@@ -92,6 +93,8 @@ static esp_err_t index_get(httpd_req_t *req)
 
 static esp_err_t status_get(httpd_req_t *req)
 {
+    hsi_camera_diag_t cam;
+    hsi_camera_diag(&cam);
     uint64_t total = 0, free_b = 0;
     if (storage_ready()) {
         storage_space(&total, &free_b);
@@ -99,11 +102,13 @@ static esp_err_t status_get(httpd_req_t *req)
     char ts[32];
     time_t now = time(NULL);
     strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", localtime(&now));
-    char body[320];
+    char body[640];
     snprintf(body, sizeof(body),
-             "{\"camera\":%s,\"chip_id\":\"0x%04x\",\"sd\":%s,\"sd_total_mb\":%llu,\"sd_free_mb\":%llu,"
+             "{\"camera\":%s,\"chip_id\":\"0x%04x\",\"camera_stage\":\"%s\",\"camera_error\":\"%s\","
+             "\"camera_i2c_found\":\"%s\",\"camera_frames_ok\":%lu,\"camera_frames_failed\":%lu,\"sd\":%s,\"sd_total_mb\":%llu,\"sd_free_mb\":%llu,"
              "\"wifi\":\"%s\",\"ip\":\"%s\",\"time\":\"%s\",\"uptime_s\":%lld}",
-             hsi_camera_ready() ? "true" : "false", hsi_camera_chip_id(), storage_ready() ? "true" : "false",
+             hsi_camera_ready() ? "true" : "false", hsi_camera_chip_id(), cam.stage, cam.error, cam.i2c_found,
+             (unsigned long)cam.frames_ok, (unsigned long)cam.frames_failed, storage_ready() ? "true" : "false",
              total >> 20, free_b >> 20, net_is_station() ? "station" : "access point", net_ip(), ts,
              esp_timer_get_time() / 1000000);
     return send_json(req, "200 OK", body);
@@ -208,6 +213,183 @@ static esp_err_t capture_get(httpd_req_t *req)
     snprintf(body, sizeof(body), "{\"name\":\"%s\",\"capture_ms\":%lld,\"write_ms\":%lld,\"bytes\":%u}",
              name, (t1 - t0) / 1000, (t2 - t1) / 1000, (unsigned)fr.len);
     return send_json(req, "200 OK", body);
+}
+
+// GET /api/camera/preview?exposure=66666&gain=1.0&pattern=0
+// Bring-up check of the HQ camera without the SD card: captures one frame, debayers it
+// and bins 4x4 raw pixels into one output pixel (2028x1080 -> 507x270), stretches the
+// brightness, and returns a BMP. Raw statistics come back in X-Raw-* headers.
+#define PV_BIN 4
+static uint32_t s_hist[4096];
+static esp_err_t camera_preview_get(httpd_req_t *req)
+{
+    if (!hsi_camera_ready()) {
+        hsi_camera_diag_t d;
+        hsi_camera_diag(&d);
+        char body[256];
+        snprintf(body, sizeof(body), "{\"error\":\"camera did not start: stopped at %s (%s); I2C answered: %s\"}",
+                 d.stage, d.error, d.i2c_found[0] ? d.i2c_found : "nothing");
+        return send_json(req, "503 Service Unavailable", body);
+    }
+    if (scan_running() || calsteps_busy()) {
+        return send_json(req, "409 Conflict", "{\"error\":\"a scan or calibration shot is running\"}");
+    }
+    char v[32];
+    hsi_capture_params_t p = {.exposure_us = 66666, .analog_gain = 1.0f, .pattern = IMX477_TEST_PATTERN_OFF};
+    if (query_param(req, "exposure", v, sizeof(v))) {
+        long e = atol(v);
+        if (e >= 100 && e <= 1000000) {
+            p.exposure_us = e;
+        }
+    }
+    if (query_param(req, "gain", v, sizeof(v))) {
+        float g = strtof(v, NULL);
+        if (g >= 1.0f && g <= 22.0f) {
+            p.analog_gain = g;
+        }
+    }
+    if (query_param(req, "pattern", v, sizeof(v))) {
+        int t = atoi(v);
+        if (t >= 0 && t <= 4) {
+            p.pattern = t;
+        }
+    }
+    if (xSemaphoreTake(s_capture_lock, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return send_json(req, "409 Conflict", "{\"error\":\"capture already running\"}");
+    }
+    int64_t t0 = esp_timer_get_time();
+    hsi_frame_t fr;
+    esp_err_t err = hsi_camera_capture(&p, &fr);
+    int64_t t1 = esp_timer_get_time();
+    if (err != ESP_OK) {
+        xSemaphoreGive(s_capture_lock);
+        char body[200];
+        snprintf(body, sizeof(body),
+                 "{\"error\":\"the sensor answers on I2C but no frame arrived over MIPI CSI (%s): "
+                 "check the ribbon cable (orientation, both ends seated)\"}", esp_err_to_name(err));
+        return send_json(req, "500 Internal Server Error", body);
+    }
+
+    const int ow = fr.width / PV_BIN, oh = fr.height / PV_BIN;
+    uint16_t *bin = heap_caps_malloc((size_t)ow * oh * 3 * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+    uint16_t *rows = heap_caps_malloc((size_t)PV_BIN * fr.width * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
+    uint8_t *line = malloc(((size_t)ow * 3 + 3) & ~3u);
+    if (!bin || !rows || !line) {
+        free(bin);
+        free(rows);
+        free(line);
+        xSemaphoreGive(s_capture_lock);
+        return httpd_resp_send_500(req);
+    }
+    // Which colour each position of a 2x2 Bayer quad holds: 0 = R, 1 = G, 2 = B.
+    int chan[4];
+    for (int i = 0; i < 4; i++) {
+        chan[i] = fr.bayer[i] == 'R' ? 0 : fr.bayer[i] == 'B' ? 2 : 1;
+    }
+    uint32_t raw_min = 4095, raw_max = 0, saturated = 0;
+    uint64_t raw_sum = 0;
+    memset(s_hist, 0, sizeof(s_hist));
+    for (int oy = 0; oy < oh; oy++) {
+        for (int k = 0; k < PV_BIN; k++) {
+            raw12_unpack_row(fr.data, fr.width, oy * PV_BIN + k, 0, fr.width, rows + (size_t)k * fr.width);
+        }
+        for (int ox = 0; ox < ow; ox++) {
+            uint32_t sum[3] = {0}, cnt[3] = {0};
+            for (int k = 0; k < PV_BIN; k++) {
+                const uint16_t *r = rows + (size_t)k * fr.width + ox * PV_BIN;
+                for (int x = 0; x < PV_BIN; x++) {
+                    uint16_t val = r[x];
+                    int c = chan[(k & 1) * 2 + (x & 1)];
+                    sum[c] += val;
+                    cnt[c]++;
+                    raw_sum += val;
+                    raw_min = val < raw_min ? val : raw_min;
+                    raw_max = val > raw_max ? val : raw_max;
+                    saturated += val >= 4000;
+                }
+            }
+            uint16_t *o = bin + ((size_t)oy * ow + ox) * 3;
+            for (int c = 0; c < 3; c++) {
+                o[c] = sum[c] / cnt[c];
+                s_hist[o[c] & 4095]++;
+            }
+        }
+    }
+    xSemaphoreGive(s_capture_lock);   // the binned copy is all we need from here on
+
+    // Stretch: black level of the sensor to 0, the 99.5th percentile to white, then a
+    // square-root curve so dim scenes are still visible.
+    const uint32_t black = 256, total = (uint32_t)ow * oh * 3;
+    uint32_t acc = 0, white = 4095;
+    for (int i = 0; i < 4096; i++) {
+        acc += s_hist[i];
+        if (acc >= total - total / 200) {
+            white = i;
+            break;
+        }
+    }
+    if (white < black + 16) {
+        white = black + 16;
+    }
+    static uint8_t lut[4096];
+    for (int i = 0; i < 4096; i++) {
+        float f = i <= (int)black ? 0.f : (float)(i - black) / (white - black);
+        lut[i] = f >= 1.f ? 255 : (uint8_t)(sqrtf(f) * 255.f + 0.5f);
+    }
+
+    // 24-bit BMP, top-down (negative height), rows padded to 4 bytes.
+    const uint32_t stride = ((uint32_t)ow * 3 + 3) & ~3u, img = stride * oh;
+    uint8_t hdr[54] = {'B', 'M'};
+    #define PUT32(off, val) do { uint32_t _v = (val); memcpy(hdr + (off), &_v, 4); } while (0)
+    PUT32(2, 54 + img);
+    PUT32(10, 54);
+    PUT32(14, 40);
+    PUT32(18, ow);
+    PUT32(22, (uint32_t)-oh);
+    hdr[26] = 1;
+    hdr[28] = 24;
+    PUT32(34, img);
+    #undef PUT32
+
+    char h_cap[24], h_min[12], h_mean[24], h_max[12], h_sat[24], h_exp[16], h_white[12];
+    snprintf(h_cap, sizeof(h_cap), "%lld", (t1 - t0) / 1000);
+    snprintf(h_min, sizeof(h_min), "%lu", (unsigned long)raw_min);
+    snprintf(h_mean, sizeof(h_mean), "%.1f", (double)raw_sum / ((double)ow * oh * PV_BIN * PV_BIN));
+    snprintf(h_max, sizeof(h_max), "%lu", (unsigned long)raw_max);
+    snprintf(h_sat, sizeof(h_sat), "%.3f", 100.0 * saturated / ((double)ow * oh * PV_BIN * PV_BIN));
+    snprintf(h_exp, sizeof(h_exp), "%lu", (unsigned long)fr.exposure_us);
+    snprintf(h_white, sizeof(h_white), "%lu", (unsigned long)white);
+    httpd_resp_set_type(req, "image/bmp");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "X-Capture-Ms", h_cap);
+    httpd_resp_set_hdr(req, "X-Raw-Min", h_min);
+    httpd_resp_set_hdr(req, "X-Raw-Mean", h_mean);
+    httpd_resp_set_hdr(req, "X-Raw-Max", h_max);
+    httpd_resp_set_hdr(req, "X-Saturated-Pct", h_sat);
+    httpd_resp_set_hdr(req, "X-Exposure-Us", h_exp);
+    httpd_resp_set_hdr(req, "X-White-Level", h_white);
+    httpd_resp_set_hdr(req, "X-Bayer", fr.bayer);
+
+    err = httpd_resp_send_chunk(req, (const char *)hdr, sizeof(hdr));
+    memset(line, 0, stride);
+    for (int oy = 0; oy < oh && err == ESP_OK; oy++) {
+        const uint16_t *b = bin + (size_t)oy * ow * 3;
+        for (int ox = 0; ox < ow; ox++, b += 3) {
+            line[ox * 3 + 0] = lut[b[2]];   // BMP stores B, G, R
+            line[ox * 3 + 1] = lut[b[1]];
+            line[ox * 3 + 2] = lut[b[0]];
+        }
+        err = httpd_resp_send_chunk(req, (const char *)line, stride);
+    }
+    free(bin);
+    free(rows);
+    free(line);
+    if (err == ESP_OK) {
+        err = httpd_resp_send_chunk(req, NULL, 0);
+    }
+    ESP_LOGI(TAG, "camera preview: capture %s ms, raw min %s mean %s max %s, %s%% saturated", h_cap, h_min, h_mean,
+             h_max, h_sat);
+    return err;
 }
 
 static esp_err_t files_get(httpd_req_t *req)
@@ -376,12 +558,17 @@ static esp_err_t webcam_status_get(httpd_req_t *req)
     float fps;
     uint32_t frames;
     webcam_get_info(&w, &h, &fps, &frames);
-    char body[256];
+    char state[128], formats[512];
+    json_escape(webcam_state(), state, sizeof(state));
+    json_escape(webcam_formats(), formats, sizeof(formats));
+    char body[900];
     snprintf(body, sizeof(body),
              "{\"connected\":%s,\"width\":%u,\"height\":%u,\"fps\":%.1f,\"frames\":%lu,"
-             "\"stream_port\":%d,\"band_top\":%d,\"band_bottom\":%d}",
+             "\"stream_port\":%d,\"band_top\":%d,\"band_bottom\":%d,\"state\":\"%s\",\"usb_devices\":%d,"
+             "\"mjpeg_sizes\":\"%s\"}",
              webcam_connected() ? "true" : "false", w, h, fps, (unsigned long)frames,
-             CONFIG_HSI_HTTP_PORT + 1, calibration_get()->band_top, calibration_get()->band_bottom);
+             CONFIG_HSI_HTTP_PORT + 1, calibration_get()->band_top, calibration_get()->band_bottom, state,
+             webcam_usb_devices(), formats);
     return send_json(req, "200 OK", body);
 }
 
@@ -431,14 +618,21 @@ static esp_err_t webcam_stream_get(httpd_req_t *req)
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     uint32_t seq = 0;
     esp_err_t err = ESP_OK;
+    int idle = 0;
     while (err == ESP_OK) {
         size_t len = 0;
         if (webcam_get_jpeg(buf, cap, &len, &seq, 2000) != ESP_OK) {
+            // This server handles one client at a time, so don't hold the connection
+            // forever when no frames come: the page reconnects once the webcam streams.
+            if (++idle >= 5) {
+                break;
+            }
             if (!webcam_connected()) {
                 vTaskDelay(pdMS_TO_TICKS(500));
             }
             continue;
         }
+        idle = 0;
         char head[96];
         int n = snprintf(head, sizeof(head), "\r\n--" STREAM_BOUNDARY "\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
                          (unsigned)len);
@@ -448,6 +642,9 @@ static esp_err_t webcam_stream_get(httpd_req_t *req)
         }
     }
     free(buf);
+    if (err == ESP_OK) {
+        httpd_resp_send_chunk(req, NULL, 0);   // no frames: end the response so the page can retry
+    }
     return ESP_OK;   // client went away
 }
 
@@ -767,7 +964,7 @@ esp_err_t web_start(void)
     cfg.server_port = CONFIG_HSI_HTTP_PORT;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.stack_size = 8192;
-    cfg.max_uri_handlers = 24;
+    cfg.max_uri_handlers = 32;
     httpd_handle_t server = NULL;
     esp_err_t err = httpd_start(&server, &cfg);
     if (err != ESP_OK) {
@@ -778,6 +975,7 @@ esp_err_t web_start(void)
         {.uri = "/api/status", .method = HTTP_GET, .handler = status_get},
         {.uri = "/api/time", .method = HTTP_POST, .handler = time_post},
         {.uri = "/api/capture", .method = HTTP_GET, .handler = capture_get},
+        {.uri = "/api/camera/preview", .method = HTTP_GET, .handler = camera_preview_get},
         {.uri = "/api/files", .method = HTTP_GET, .handler = files_get},
         {.uri = "/files/*", .method = HTTP_GET, .handler = file_get},
         {.uri = "/api/motor/status", .method = HTTP_GET, .handler = motor_status_get},

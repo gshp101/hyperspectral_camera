@@ -1,3 +1,5 @@
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -31,7 +33,20 @@ static struct {
     uint8_t *dec_out;
     size_t dec_out_size;
     uint16_t dec_w, dec_h, dec_stride;
+    // diagnostics for the web page
+    volatile int usb_devices;      // devices the USB host has enumerated (hub included)
+    volatile bool uvc_seen;        // a UVC (video) device was found
+    char state[96];                // what the webcam code is doing / why there is no picture
+    char formats[384];             // the MJPEG sizes the camera offers
 } s;
+
+static void set_state(const char *msg)
+{
+    if (strncmp(s.state, msg, sizeof(s.state)) != 0) {
+        strlcpy(s.state, msg, sizeof(s.state));
+        ESP_LOGI(TAG, "%s", msg);
+    }
+}
 
 static bool frame_cb(const uvc_host_frame_t *frame, void *user_ctx)
 {
@@ -50,8 +65,9 @@ static void stream_cb(const uvc_host_stream_event_data_t *event, void *user_ctx)
 {
     switch (event->type) {
     case UVC_HOST_DEVICE_DISCONNECTED:
-        ESP_LOGW(TAG, "webcam disconnected");
         s.connected = false;
+        s.uvc_seen = false;
+        set_state("webcam disconnected");
         uvc_host_stream_close(event->device_disconnected.stream_hdl);
         break;
     case UVC_HOST_TRANSFER_ERROR:
@@ -65,25 +81,97 @@ static void stream_cb(const uvc_host_stream_event_data_t *event, void *user_ctx)
 static void usb_lib_task(void *arg)
 {
     while (true) {
-        uint32_t flags;
-        usb_host_lib_handle_events(portMAX_DELAY, &flags);
+        uint32_t flags = 0;
+        usb_host_lib_handle_events(pdMS_TO_TICKS(500), &flags);
         if (flags & USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS) {
             usb_host_device_free_all();
+        }
+        // Count enumerated devices, so the page can tell "nothing plugged in" from
+        // "something is there but it is not a usable webcam".
+        uint8_t addrs[16];
+        int n = 0;
+        if (usb_host_device_addr_list_fill(sizeof(addrs), addrs, &n) == ESP_OK && n != s.usb_devices) {
+            ESP_LOGI(TAG, "USB devices attached: %d", n);
+            s.usb_devices = n;
         }
     }
 }
 
-// Keeps (re)opening the webcam so it can be plugged in at any time.
-static void webcam_task(void *arg)
+static const char *format_name(enum uvc_host_stream_format f)
+{
+    switch (f) {
+    case UVC_VS_FORMAT_MJPEG: return "MJPEG";
+    case UVC_VS_FORMAT_YUY2: return "YUY2";
+    case UVC_VS_FORMAT_H264: return "H264";
+    case UVC_VS_FORMAT_H265: return "H265";
+    case UVC_VS_FORMAT_NV12: return "NV12";
+    default: return "?";
+    }
+}
+
+// Logs every frame size the camera offers and keeps the MJPEG ones for the page.
+// Picks the MJPEG size closest to the configured one as a fallback.
+static uvc_host_frame_info_t s_frames[32];
+static size_t s_frame_count;
+
+static void driver_event_cb(const uvc_host_driver_event_data_t *event, void *user_ctx)
+{
+    if (event->type != UVC_HOST_DRIVER_EVENT_DEVICE_CONNECTED) {
+        return;
+    }
+    s.uvc_seen = true;
+    size_t n = sizeof(s_frames) / sizeof(s_frames[0]);
+    if (uvc_host_get_frame_list(event->device_connected.dev_addr, event->device_connected.uvc_stream_index,
+                                (uvc_host_frame_info_t (*)[])s_frames, &n) != ESP_OK) {
+        n = 0;
+    }
+    s_frame_count = n;
+    ESP_LOGI(TAG, "UVC camera at USB address %u offers %u frame sizes:", event->device_connected.dev_addr,
+             (unsigned)n);
+    size_t o = 0;
+    s.formats[0] = 0;
+    for (size_t i = 0; i < n; i++) {
+        const uvc_host_frame_info_t *f = &s_frames[i];
+        float fps = f->default_interval ? 1e7f / f->default_interval : 0;
+        ESP_LOGI(TAG, "  %s %ux%u, default %.1f fps", format_name(f->format), f->h_res, f->v_res, fps);
+        if (f->format == UVC_VS_FORMAT_MJPEG && o + 16 < sizeof(s.formats)) {
+            o += snprintf(s.formats + o, sizeof(s.formats) - o, "%s%ux%u", o ? " " : "", f->h_res, f->v_res);
+        }
+    }
+    if (o == 0) {
+        strlcpy(s.formats, "none (camera has no MJPEG mode)", sizeof(s.formats));
+    }
+}
+
+// The MJPEG size nearest to the configured one, or false if the camera has none.
+static bool nearest_mjpeg(unsigned *w, unsigned *h)
+{
+    long best = -1;
+    for (size_t i = 0; i < s_frame_count; i++) {
+        const uvc_host_frame_info_t *f = &s_frames[i];
+        if (f->format != UVC_VS_FORMAT_MJPEG) {
+            continue;
+        }
+        long d = labs((long)(f->h_res * f->v_res) - (long)CONFIG_HSI_WEBCAM_WIDTH * CONFIG_HSI_WEBCAM_HEIGHT);
+        if (best < 0 || d < best) {
+            best = d;
+            *w = f->h_res;
+            *h = f->v_res;
+        }
+    }
+    return best >= 0;
+}
+
+static esp_err_t try_open(unsigned w, unsigned h, float fps, uvc_host_stream_hdl_t *stream)
 {
     const uvc_host_stream_config_t cfg = {
         .event_cb = stream_cb,
         .frame_cb = frame_cb,
         .usb = {.vid = UVC_HOST_ANY_VID, .pid = UVC_HOST_ANY_PID, .uvc_stream_index = 0},
         .vs_format = {
-            .h_res = CONFIG_HSI_WEBCAM_WIDTH,
-            .v_res = CONFIG_HSI_WEBCAM_HEIGHT,
-            .fps = CONFIG_HSI_WEBCAM_FPS,
+            .h_res = w,
+            .v_res = h,
+            .fps = fps,
             .format = UVC_VS_FORMAT_MJPEG,
         },
         .advanced = {
@@ -94,24 +182,58 @@ static void webcam_task(void *arg)
             .urb_size = 10 * 1024,
         },
     };
+    return uvc_host_stream_open(&cfg, pdMS_TO_TICKS(2000), stream);
+}
+
+// Keeps (re)opening the webcam so it can be plugged in at any time.
+// Tries the configured size and frame rate, then the camera's default frame rate,
+// then the camera's MJPEG size closest to the configured one.
+static void webcam_task(void *arg)
+{
+    char msg[96];
     while (true) {
         if (s.connected) {
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }
+        if (s.usb_devices == 0) {
+            set_state("no USB device: check the port, the USB jumper and the webcam's power");
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
+        }
         uvc_host_stream_hdl_t stream = NULL;
-        if (uvc_host_stream_open(&cfg, pdMS_TO_TICKS(2000), &stream) != ESP_OK) {
-            continue;   // nothing plugged in, or it doesn't offer this MJPEG size
+        unsigned w = CONFIG_HSI_WEBCAM_WIDTH, h = CONFIG_HSI_WEBCAM_HEIGHT;
+        esp_err_t err = try_open(w, h, CONFIG_HSI_WEBCAM_FPS, &stream);
+        if (err != ESP_OK && CONFIG_HSI_WEBCAM_FPS != 0) {
+            err = try_open(w, h, 0, &stream);
+        }
+        if (err != ESP_OK && nearest_mjpeg(&w, &h) && (w != CONFIG_HSI_WEBCAM_WIDTH || h != CONFIG_HSI_WEBCAM_HEIGHT)) {
+            err = try_open(w, h, 0, &stream);
+        }
+        if (err != ESP_OK) {
+            if (!s.uvc_seen) {
+                snprintf(msg, sizeof(msg), "%d USB device(s) found, but none is a UVC webcam", s.usb_devices);
+            } else {
+                snprintf(msg, sizeof(msg), "webcam found but MJPEG %ux%u would not open (%s)",
+                         CONFIG_HSI_WEBCAM_WIDTH, CONFIG_HSI_WEBCAM_HEIGHT, esp_err_to_name(err));
+            }
+            set_state(msg);
+            vTaskDelay(pdMS_TO_TICKS(2000));
+            continue;
         }
         uvc_host_stream_format_t got = {0};
         uvc_host_stream_format_get(stream, &got);
         s.width = got.h_res;
         s.height = got.v_res;
         s.fps = got.fps;
-        if (uvc_host_stream_start(stream) == ESP_OK) {
+        err = uvc_host_stream_start(stream);
+        if (err == ESP_OK) {
             s.connected = true;
-            ESP_LOGI(TAG, "webcam streaming %ux%u MJPEG at %.1f fps", s.width, s.height, s.fps);
+            snprintf(msg, sizeof(msg), "streaming %ux%u MJPEG at %.1f fps", s.width, s.height, s.fps);
+            set_state(msg);
         } else {
+            snprintf(msg, sizeof(msg), "webcam opened but would not start streaming (%s)", esp_err_to_name(err));
+            set_state(msg);
             uvc_host_stream_close(stream);
             vTaskDelay(pdMS_TO_TICKS(2000));
         }
@@ -124,6 +246,7 @@ esp_err_t webcam_init(void)
     s.new_frame = xSemaphoreCreateBinary();
     s.latest = heap_caps_malloc(LATEST_BUF_SIZE, MALLOC_CAP_SPIRAM);
     ESP_RETURN_ON_FALSE(s.latest, ESP_ERR_NO_MEM, TAG, "no PSRAM for frame");
+    set_state("starting USB host");
 
     jpeg_decode_engine_cfg_t jcfg = {.timeout_ms = 100};
     ESP_RETURN_ON_ERROR(jpeg_new_decoder_engine(&jcfg, &s.jpeg), TAG, "JPEG decoder");
@@ -140,6 +263,7 @@ esp_err_t webcam_init(void)
         .driver_task_priority = 11,
         .xCoreID = tskNO_AFFINITY,
         .create_background_task = true,
+        .event_cb = driver_event_cb,
     };
     ESP_RETURN_ON_ERROR(uvc_host_install(&uvc_cfg), TAG, "UVC driver");
     xTaskCreate(webcam_task, "webcam", 4096, NULL, 8, NULL);
@@ -149,6 +273,21 @@ esp_err_t webcam_init(void)
 bool webcam_connected(void)
 {
     return s.connected;
+}
+
+const char *webcam_state(void)
+{
+    return s.state;
+}
+
+const char *webcam_formats(void)
+{
+    return s.formats;
+}
+
+int webcam_usb_devices(void)
+{
+    return s.usb_devices;
 }
 
 void webcam_get_info(uint16_t *width, uint16_t *height, float *fps, uint32_t *frames)

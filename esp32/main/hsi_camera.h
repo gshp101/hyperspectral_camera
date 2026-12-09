@@ -26,6 +26,17 @@ typedef struct {
 esp_err_t hsi_camera_init(void);
 bool hsi_camera_ready(void);
 uint16_t hsi_camera_chip_id(void);
+
+// What the web page shows to tell whether the camera works.
+typedef struct {
+    bool ready;
+    const char *stage;       // start-up step reached ("running" when ready, else where it stopped)
+    const char *error;       // error name from start-up ("ESP_OK" when ready)
+    const char *i2c_found;   // addresses that answered on the camera I2C bus, e.g. "0x1a"
+    uint32_t frames_ok;      // captures that got a frame
+    uint32_t frames_failed;  // captures where no frame arrived over MIPI CSI
+} hsi_camera_diag_t;
+void hsi_camera_diag(hsi_camera_diag_t *d);
 // Captures one frame with the given settings. The returned buffer stays valid
 // until the next call. Not thread safe: call from one task at a time.
 esp_err_t hsi_camera_capture(const hsi_capture_params_t *params, hsi_frame_t *frame);

@@ -60,6 +60,22 @@ odd ways. If you already cloned without it, run `git submodule update --init --r
 inside `esp-idf`. `install.sh` downloads the compiler and a Python environment into
 `~/.espressif` and takes several minutes.
 
+**Already have an older ESP-IDF** (for example v5.4) in `~/esp/esp-idf`? Switch that clone
+to v5.5.1 rather than cloning again:
+
+```sh
+cd ~/esp/esp-idf
+git fetch --tags
+git checkout v5.5.1
+git submodule update --init --recursive
+./install.sh esp32p4                 # installs the v5.5 compiler and Python packages
+```
+
+Then open a **new** terminal, run `get_idf` (step 3) and check `idf.py --version` says
+v5.5.1. If you had already tried to build this project with the old version, clear its
+leftovers once in `hyperspectral_camera/esp32`: `rm -rf build sdkconfig dependencies.lock`
+(this resets your menuconfig settings, so set Wi-Fi again in step 5).
+
 ### 3. Load ESP-IDF in your terminal
 
 `install.sh` does not put `idf.py` on your path. Every new terminal window needs:
@@ -259,6 +275,7 @@ the tools.
 | Problem | Fix |
 | --- | --- |
 | `idf.py: command not found` | ESP-IDF isn't loaded in this terminal. Run `get_idf` (or `. ~/esp/esp-idf/export.sh`). If that file doesn't exist, ESP-IDF isn't cloned yet: do step 2. `brew install` alone never provides `idf.py`. |
+| `Version solving failed: no versions of idf match >=5.5` | Your ESP-IDF is older than v5.5 (check with `idf.py --version`). Switch it to v5.5.1 as in step 2 under "Already have an older ESP-IDF", open a new terminal, run `get_idf`, delete `build`, `sdkconfig` and `dependencies.lock` in `esp32/`, and run `idf.py set-target esp32p4` again. |
 | `export.sh` complains about the Python environment or missing tools | Run `./install.sh esp32p4` again in `~/esp/esp-idf`. After upgrading Python with Homebrew, delete `~/.espressif/python_env` and rerun `install.sh`. |
 | `get_idf: command not found` | The alias isn't loaded yet: open a new terminal, or `source ~/.zshrc`. |
 | Build fails on a missing submodule or header inside `esp-idf` | Run `git submodule update --init --recursive` in `~/esp/esp-idf`. |

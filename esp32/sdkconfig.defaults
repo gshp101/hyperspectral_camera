@@ -1,5 +1,11 @@
 CONFIG_IDF_TARGET="esp32p4"
 
+# Chip revision: current boards (Waveshare DEV-KIT included) have revision 3.x chips.
+# Build for v3.0 and later (needs ESP-IDF 5.5.2+). For an old revision 1 board, tick
+# "Select ESP32-P4 revisions <3.0" in menuconfig instead.
+# CONFIG_ESP32P4_SELECTS_REV_LESS_V3 is not set
+CONFIG_ESP32P4_REV_MIN_300=y
+
 # Flash and partitions (the DEV-KIT has 16 MB flash)
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y

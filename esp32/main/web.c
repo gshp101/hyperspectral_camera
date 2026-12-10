@@ -261,6 +261,8 @@ static esp_err_t camera_preview_get(httpd_req_t *req)
             p.pattern = t;
         }
     }
+    // zoom=1: the centre of the frame at full resolution (same picture size), for focusing.
+    bool zoom = query_param(req, "zoom", v, sizeof(v)) && atoi(v) == 1;
     if (xSemaphoreTake(s_capture_lock, pdMS_TO_TICKS(100)) != pdTRUE) {
         return send_json(req, "409 Conflict", "{\"error\":\"capture already running\"}");
     }
@@ -277,7 +279,12 @@ static esp_err_t camera_preview_get(httpd_req_t *req)
         return send_json(req, "500 Internal Server Error", body);
     }
 
+    // Output size is a quarter of the frame each way. Normally every output pixel is a 4x4 block
+    // of the whole frame; zoomed, it is one pixel (mono) or one 2x2 Bayer quad of the centre.
     const int ow = fr.width / PV_BIN, oh = fr.height / PV_BIN;
+    const int nb = zoom ? (fr.mono ? 1 : 2) : PV_BIN;
+    const int span = ow * nb;
+    const int x0 = ((fr.width - span) / 2) & ~1, y0 = ((fr.height - oh * nb) / 2) & ~1;
     uint16_t *bin = heap_caps_malloc((size_t)ow * oh * 3 * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
     uint16_t *rows = heap_caps_malloc((size_t)PV_BIN * fr.width * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
     uint8_t *line = malloc(((size_t)ow * 3 + 3) & ~3u);
@@ -298,14 +305,14 @@ static esp_err_t camera_preview_get(httpd_req_t *req)
     uint64_t raw_sum = 0;
     memset(s_hist, 0, sizeof(s_hist));
     for (int oy = 0; oy < oh; oy++) {
-        for (int k = 0; k < PV_BIN; k++) {
-            raw_unpack_row(fr.data, fr.width, fr.bits, oy * PV_BIN + k, 0, fr.width, rows + (size_t)k * fr.width);
+        for (int k = 0; k < nb; k++) {
+            raw_unpack_row(fr.data, fr.width, fr.bits, y0 + oy * nb + k, x0, span, rows + (size_t)k * span);
         }
         for (int ox = 0; ox < ow; ox++) {
             uint32_t sum[3] = {0}, cnt[3] = {0};
-            for (int k = 0; k < PV_BIN; k++) {
-                const uint16_t *r = rows + (size_t)k * fr.width + ox * PV_BIN;
-                for (int x = 0; x < PV_BIN; x++) {
+            for (int k = 0; k < nb; k++) {
+                const uint16_t *r = rows + (size_t)k * span + ox * nb;
+                for (int x = 0; x < nb; x++) {
                     uint16_t val = r[x];
                     if (fr.mono) {
                         for (int c = 0; c < 3; c++) {
@@ -331,6 +338,23 @@ static esp_err_t camera_preview_get(httpd_req_t *req)
         }
     }
     xSemaphoreGive(s_capture_lock);   // the binned copy is all we need from here on
+
+    // Focus score: gradient energy of the picture divided by its brightness squared, so it
+    // doesn't change with exposure. Higher is sharper; only compare scores of the same scene.
+    double grad = 0, level = 0;
+    for (int oy = 0; oy + 1 < oh; oy++) {
+        for (int ox = 0; ox + 1 < ow; ox++) {
+            const uint16_t *a = bin + ((size_t)oy * ow + ox) * 3;
+            const uint16_t *r = a + 3, *d = a + (size_t)ow * 3;
+            int l = a[0] + a[1] + a[2];
+            int dx = r[0] + r[1] + r[2] - l, dy = d[0] + d[1] + d[2] - l;
+            grad += (double)dx * dx + (double)dy * dy;
+            level += l - 3 * HSI_BLACK_LEVEL;
+        }
+    }
+    const double npx = (double)(ow - 1) * (oh - 1);
+    const double mean_level = level / npx;
+    const double focus = mean_level > 3 ? 1000.0 * (grad / npx) / (mean_level * mean_level) : 0;
 
     // Stretch: black level of the sensor to 0, the 99.5th percentile to white, then a
     // square-root curve so dim scenes are still visible.
@@ -369,9 +393,9 @@ static esp_err_t camera_preview_get(httpd_req_t *req)
     char h_cap[24], h_min[12], h_mean[24], h_max[12], h_sat[24], h_exp[16], h_white[12];
     snprintf(h_cap, sizeof(h_cap), "%lld", (t1 - t0) / 1000);
     snprintf(h_min, sizeof(h_min), "%lu", (unsigned long)raw_min);
-    snprintf(h_mean, sizeof(h_mean), "%.1f", (double)raw_sum / ((double)ow * oh * PV_BIN * PV_BIN));
+    snprintf(h_mean, sizeof(h_mean), "%.1f", (double)raw_sum / ((double)ow * oh * nb * nb));
     snprintf(h_max, sizeof(h_max), "%lu", (unsigned long)raw_max);
-    snprintf(h_sat, sizeof(h_sat), "%.3f", 100.0 * saturated / ((double)ow * oh * PV_BIN * PV_BIN));
+    snprintf(h_sat, sizeof(h_sat), "%.3f", 100.0 * saturated / ((double)ow * oh * nb * nb));
     snprintf(h_exp, sizeof(h_exp), "%lu", (unsigned long)fr.exposure_us);
     snprintf(h_white, sizeof(h_white), "%lu", (unsigned long)white);
     httpd_resp_set_type(req, "image/bmp");
@@ -385,6 +409,10 @@ static esp_err_t camera_preview_get(httpd_req_t *req)
     httpd_resp_set_hdr(req, "X-White-Level", h_white);
     httpd_resp_set_hdr(req, "X-Bayer", fr.bayer);
     httpd_resp_set_hdr(req, "X-Sensor", fr.sensor);
+    char h_focus[24];
+    snprintf(h_focus, sizeof(h_focus), "%.2f", focus);
+    httpd_resp_set_hdr(req, "X-Focus", h_focus);
+    httpd_resp_set_hdr(req, "X-Zoom", zoom ? "1" : "0");
 
     err = httpd_resp_send_chunk(req, (const char *)hdr, sizeof(hdr));
     memset(line, 0, stride);
@@ -403,7 +431,7 @@ static esp_err_t camera_preview_get(httpd_req_t *req)
     if (err == ESP_OK) {
         err = httpd_resp_send_chunk(req, NULL, 0);
     }
-    ESP_LOGI(TAG, "camera preview: capture %s ms, raw min %s mean %s max %s, %s%% saturated", h_cap, h_min, h_mean,
+    ESP_LOGD(TAG, "camera preview: capture %s ms, raw min %s mean %s max %s, %s%% saturated", h_cap, h_min, h_mean,
              h_max, h_sat);
     return err;
 }

@@ -55,7 +55,7 @@ typedef struct {
     char error[80];
 } cm_reg_result_t;
 
-// picam: HQ camera luminance (for example the 2x2 Bayer sums: scale 2, offset 0.5).
+// picam: hyperspectral camera luminance (for example the 2x2 sums: scale 2, offset 0.5).
 // webcam: webcam luminance at full size (scale 1, offset 0).
 // Finds rotation, scale, mirror and shift with a Fourier-Mellin search, then refines an
 // affine and then a quadratic map by Gauss-Newton on the image intensities.
@@ -89,7 +89,8 @@ typedef struct {
 } cm_smile_t;
 
 // raw: 12-bit values of a strip of the frame, rows y_first.. and columns x_first.. (x_first and
-// y_first even so the Bayer phase is known). The spectrum runs along the rows.
+// y_first even so the Bayer phase is known). The spectrum runs along the rows. A monochrome
+// frame works unchanged: its column parities are matched as two "colours" and averaged.
 // Rows are grouped into blocks of block_rows; each block's spectrum is matched against the
 // centre rows, colour by colour, and a polynomial of the given degree is fitted to the shifts.
 // A row's spectrum sits shift(y) pixels to the right of the reference rows' spectrum.
@@ -138,14 +139,15 @@ double cm_wl_nm(const cm_wl_t *w, double x);
 
 // One frame of the calibration scan. raw is a strip of the frame as for cm_smile_measure (x_first
 // and y_first even). Each row is first shifted back by its smile (smile may be NULL), keeping
-// the Bayer colours apart, then the two rows of each Bayer cell are added, black subtracted.
+// the Bayer colours apart (cfa 2; cfa 1 for a monochrome sensor resamples between neighbouring
+// pixels), then each pair of rows (the two rows of a Bayer cell) is added, black subtracted.
 // Each row pair is scored by how sharply its spectrum peaks (emission lines); the pairs that
 // see the lamp are added into spec[ncols]. Row pairs with a pixel at or above sat are skipped.
 // work: nrows/2 * ncols floats, or NULL to allocate.
 // Returns the number of row pairs added; *score is the best pair's score (about 10 or more
 // means emission lines), *saturated the number of saturated row pairs.
 int cm_wl_frame_spectrum(const uint16_t *raw, int stride, int ncols, int nrows, int x_first, int y_first,
-                         const cm_smile_t *smile, int black, int sat, float *work, float *spec, float *score,
+                         const cm_smile_t *smile, int cfa, int black, int sat, float *work, float *spec, float *score,
                          int *saturated);
 
 // Adds the spectra of the frames that saw the lamp best (score at least half the best) into

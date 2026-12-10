@@ -12,6 +12,7 @@
 #include "driver/jpeg_decode.h"
 #include "sdkconfig.h"
 #include "webcam.h"
+#include "usb_diag.h"
 
 static const char *TAG = "webcam";
 
@@ -44,7 +45,7 @@ static void set_state(const char *msg)
 {
     if (strncmp(s.state, msg, sizeof(s.state)) != 0) {
         strlcpy(s.state, msg, sizeof(s.state));
-        ESP_LOGI(TAG, "%s", msg);
+        usb_diag_note("webcam: %s", msg);
     }
 }
 
@@ -91,7 +92,7 @@ static void usb_lib_task(void *arg)
         uint8_t addrs[16];
         int n = 0;
         if (usb_host_device_addr_list_fill(sizeof(addrs), addrs, &n) == ESP_OK && n != s.usb_devices) {
-            ESP_LOGI(TAG, "USB devices attached: %d", n);
+            usb_diag_note("USB devices enumerated: %d", n);
             s.usb_devices = n;
         }
     }
@@ -126,8 +127,8 @@ static void driver_event_cb(const uvc_host_driver_event_data_t *event, void *use
         n = 0;
     }
     s_frame_count = n;
-    ESP_LOGI(TAG, "UVC camera at USB address %u offers %u frame sizes:", event->device_connected.dev_addr,
-             (unsigned)n);
+    usb_diag_note("UVC camera at USB address %u offers %u frame sizes", event->device_connected.dev_addr,
+                  (unsigned)n);
     size_t o = 0;
     s.formats[0] = 0;
     for (size_t i = 0; i < n; i++) {
@@ -257,6 +258,9 @@ esp_err_t webcam_init(void)
     usb_host_config_t host_cfg = {.intr_flags = ESP_INTR_FLAG_LOWMED};   // default = high-speed port
     ESP_RETURN_ON_ERROR(usb_host_install(&host_cfg), TAG, "USB host");
     xTaskCreate(usb_lib_task, "usb_lib", 4096, NULL, 10, NULL);
+    if (usb_diag_start() != ESP_OK) {
+        ESP_LOGW(TAG, "USB diagnostics not available");
+    }
 
     uvc_host_driver_config_t uvc_cfg = {
         .driver_task_stack_size = 4096,

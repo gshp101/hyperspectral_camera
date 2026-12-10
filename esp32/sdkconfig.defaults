@@ -24,7 +24,7 @@ CONFIG_CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE=y
 CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO=y
 CONFIG_SLAVE_IDF_TARGET_ESP32C6=y
 
-# FAT on the SD card: long file names, exFAT for large cards, bigger write buffers
+# FAT32 on the SD card (ESP-IDF has no exFAT): long file names, bigger write buffers
 CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_USE_FASTSEEK=y
 CONFIG_FATFS_VFS_FSTAT_BLKSIZE=4096
@@ -33,6 +33,10 @@ CONFIG_FATFS_VFS_FSTAT_BLKSIZE=4096
 # DEV-KIT three of the four USB-A ports go through a CH334 hub), so hub support is on.
 CONFIG_USB_HOST_HUBS_SUPPORTED=y
 CONFIG_USB_HOST_HUB_MULTI_LEVEL=y
+
+# Let the USB host stack's debug messages through (enabled per tag at run time;
+# the default log level stays Info)
+CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y
 
 # Web server
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024

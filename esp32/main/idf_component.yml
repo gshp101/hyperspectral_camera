@@ -4,7 +4,10 @@ dependencies:
   # The P4 has no radio. esp_wifi_remote provides the normal esp_wifi API and
   # esp_hosted carries it over SDIO to the ESP32-C6 on the board.
   espressif/esp_wifi_remote: ">=1.0"
-  espressif/esp_hosted: ">=2.0"
+  # Pinned to the 3.1 series: the ESP32-C6 must run the same ESP-Hosted major.minor, and the
+  # matching C6 image is built in (c6_firmware/, installed from the web page). When moving
+  # to a newer series, rebuild that image with tools/build_c6_firmware.sh.
+  espressif/esp_hosted: "~3.1.0"
   # UVC (USB video class) host driver for the webcam. 2.6.1 fixes isochronous
   # webcams that opened but never delivered a frame, and lists frame sizes.
   espressif/usb_host_uvc: "^2.6.1"

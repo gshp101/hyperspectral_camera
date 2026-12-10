@@ -316,7 +316,7 @@ the tools.
 | Problem | Fix |
 | --- | --- |
 | Viewfinder says "no USB device" after updating | Hub support is new in `sdkconfig.defaults`, and an existing `sdkconfig` keeps the old setting. Delete `esp32/sdkconfig` (save your settings first, see [Keep your settings across updates](#keep-your-settings-across-updates)), then build again (or turn on Component config -> USB-OTG -> Support Hubs in menuconfig). Then try the other USB-A ports or the other jumper position. |
-| `esp-hosted ... major version mismatch — OTA coprocessor from host` | The ESP32-C6's Wi-Fi firmware is older than the P4's ESP-Hosted. It is only a warning: if the log goes on to `joined "<network>"`, Wi-Fi works and nothing needs doing. Updating the C6 is only needed if Wi-Fi fails. |
+| `esp-hosted ... major version mismatch — OTA coprocessor from host` | The ESP32-C6's Wi-Fi firmware is older than the P4's ESP-Hosted. Wi-Fi usually still works, but update the C6 from the web page: see [ESP32-C6 Wi-Fi firmware](#esp32-c6-wi-fi-firmware). |
 | Camera check says "I2C answered: nothing" | The sensor isn't powered or the bus is wrong: ribbon cable seated and the right way round at both ends, the camera I2C pins and power enable GPIO in menuconfig -> Hyperspectral scanner -> HQ Camera. |
 | Camera check: found on I2C but "no frame arrived over MIPI CSI" | I2C works but image data doesn't: reseat the ribbon cable at both ends and check the MIPI LDO settings in menuconfig. |
 | `idf.py: command not found` | ESP-IDF isn't loaded in this terminal. Run `get_idf` (or `. ~/esp/esp-idf/export.sh`). If that file doesn't exist, ESP-IDF isn't cloned yet: do step 2. `brew install` alone never provides `idf.py`. |
@@ -339,9 +339,35 @@ the tools.
 
 ### ESP32-C6 Wi-Fi firmware
 
-The ESP32-C6 on the board must run the ESP-Hosted slave firmware. Boards normally ship
-with it flashed. If Wi-Fi fails to start, flash it from the
-[esp-hosted-mcu](https://github.com/espressif/esp-hosted-mcu) repository.
+The P4 has no radio: Wi-Fi runs on the board's ESP32-C6, which talks to the P4 with
+ESP-Hosted. Both chips must run the same ESP-Hosted version. Boards ship with an older C6
+firmware, so the boot log says:
+
+```
+esp-hosted fw versions: host=3.1.0 coprocessor=0.0.0
+major version mismatch — OTA coprocessor from host
+```
+
+The P4 firmware carries a matching C6 firmware (`c6_firmware/esp_hosted_c6.bin`) and can
+install it over the link between the two chips. No extra cable or tool is needed.
+
+1. Build and flash the P4 as usual (steps 6 and 8). Wi-Fi works with the old C6 firmware.
+2. Open the scanner's page in the browser. Near the bottom, **Wi-Fi chip firmware** shows
+   both versions, for example "Wi-Fi chip runs 0.0.0 ✗ needs updating".
+3. Click **Update Wi-Fi chip** and confirm. Leave the board powered. It takes about a
+   minute, and the progress shows in the box and in the serial monitor.
+4. The board restarts by itself. Reload the page after about 15 seconds. The box should
+   now say "✓ matches", and the boot log `esp-hosted fw versions: host=3.1.0 coprocessor=3.1.0 (match)`.
+
+If the update fails part way, the C6 keeps running its old firmware (it only switches
+after the whole image has arrived and checked out), so Wi-Fi still works and you can try
+again.
+
+The C6 firmware is Espressif's standard ESP-Hosted coprocessor build
+(`examples/wifi/sta/cp` in [esp-hosted-mcu](https://github.com/espressif/esp-hosted-mcu)).
+`main/idf_component.yml` pins ESP-Hosted to the 3.1 series to match it. To move to a newer
+ESP-Hosted, change that pin, run `idf.py build` once, then `tools/build_c6_firmware.sh` to
+rebuild the C6 image, and build and flash the P4 again.
 
 ## Board settings to check
 
@@ -640,6 +666,8 @@ python3 tools/read_raw.py IMG_00001.json --window 466 198 738 786   # Pi calibra
 | `tools/check_calibration.py` | Checks the registration and smile on a computer |
 | `tools/convert_calibration.py` | Converts the Pi calibration pickle to `calibration.json` for the SD card |
 | `tools/gen_imx477_regs.py` | Regenerates the register tables from the Raspberry Pi Linux driver |
+| `main/c6_update.c` | Installs the built-in ESP-Hosted firmware on the ESP32-C6 Wi-Fi chip (web page button) |
+| `c6_firmware/` | That ESP32-C6 firmware image, built by `tools/build_c6_firmware.sh` |
 
 The register tables are values read out of the Raspberry Pi Linux `imx477` driver (GPL-2.0)
 by `tools/gen_imx477_regs.py`, and out of the mainline Linux `ov9282` driver for the OV9281.

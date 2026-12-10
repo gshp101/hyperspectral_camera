@@ -25,6 +25,7 @@
 #include "storage.h"
 #include "net.h"
 #include "web.h"
+#include "c6_update.h"
 
 static const char *TAG = "web";
 static SemaphoreHandle_t s_capture_lock;
@@ -1045,7 +1046,7 @@ esp_err_t web_start(void)
     cfg.server_port = CONFIG_HSI_HTTP_PORT;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.stack_size = 8192;
-    cfg.max_uri_handlers = 32;
+    cfg.max_uri_handlers = 40;
     // Browsers open several connections and keep them; close the least recently used
     // one instead of refusing new ones. Sockets: 12 + 3 here, 3 + 3 for the stream, of
     // CONFIG_LWIP_MAX_SOCKETS (sdkconfig.defaults).
@@ -1084,6 +1085,9 @@ esp_err_t web_start(void)
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         httpd_register_uri_handler(server, &uris[i]);
+    }
+    if (c6_update_register(server) != ESP_OK) {
+        ESP_LOGE(TAG, "Wi-Fi chip update page failed to register");
     }
     if (start_stream_server() != ESP_OK) {
         ESP_LOGE(TAG, "viewfinder stream server failed to start");

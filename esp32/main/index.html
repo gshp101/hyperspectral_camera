@@ -132,6 +132,13 @@
 </fieldset>
 
 <fieldset>
+  <legend>Wi-Fi chip firmware (ESP32-C6)</legend>
+  <div id="c6Info" style="white-space:pre-wrap; font-family:monospace; background:#f3f3f3; padding:8px">loading…</div>
+  <button id="c6Update" disabled>Update Wi-Fi chip</button>
+  <small>Takes about a minute, then the board restarts and this page reconnects. Do not unplug it meanwhile.</small>
+</fieldset>
+
+<fieldset>
   <legend>Files on the SD card</legend>
   <table id="files"></table>
 </fieldset>
@@ -492,6 +499,42 @@ refreshScan();
 fetch('/api/time?epoch_ms=' + Date.now(), {method: 'POST'}).finally(refreshStatus);
 refreshFiles();
 setInterval(refreshStatus, 5000);
+</script>
+<script>
+// ---- Wi-Fi chip (ESP32-C6) firmware update ----
+let c6Busy = false;
+async function refreshC6() {
+  const info = document.getElementById('c6Info'), btn = document.getElementById('c6Update');
+  try {
+    const r = await fetch('/api/c6');
+    const j = await r.json();
+    let t = 'This board (ESP32-P4) speaks ESP-Hosted ' + j.host + '\nWi-Fi chip runs ' + j.chip +
+            (j.match ? '  ✓ matches' : '  ✗ needs updating') +
+            '\nBuilt-in update: ' + (j.image_ok ? j.image + ' (' + Math.round(j.image_bytes / 1024) + ' KB)' : 'missing');
+    if (j.state === 'running') {
+      t += '\n\nUpdating: ' + j.message + (j.sent ? ', ' + Math.round(100 * j.sent / j.image_bytes) + '%' : '');
+    } else if (j.state === 'done') {
+      t += '\n\nDone. The board is restarting; this page will reconnect.';
+    } else if (j.state === 'failed') {
+      t += '\n\nUpdate failed: ' + j.message + '. Wi-Fi still runs the old version; you can try again.';
+    }
+    info.textContent = t;
+    c6Busy = j.state === 'running' || j.state === 'done';
+    btn.disabled = c6Busy || !j.image_ok;
+  } catch (e) {
+    info.textContent = c6Busy ? 'Board restarting… (reload the page in a moment)' : 'unreachable';
+  }
+}
+document.getElementById('c6Update').onclick = async () => {
+  if (!confirm('Update the Wi-Fi chip firmware now? The board restarts when it is done.')) return;
+  const r = await fetch('/api/c6/update', {method: 'POST'});
+  if (!r.ok) alert((await r.json()).error);
+  c6Busy = true;
+  refreshC6();
+};
+refreshC6();
+setInterval(() => { if (c6Busy) refreshC6(); }, 1000);
+setInterval(() => { if (!c6Busy) refreshC6(); }, 15000);
 </script>
 </body>
 </html>

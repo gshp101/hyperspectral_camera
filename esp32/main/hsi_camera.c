@@ -347,7 +347,8 @@ static esp_err_t camera_init(void)
         .flags.bypass_isp = true,
     };
     ESP_RETURN_ON_ERROR(esp_isp_new_processor(&isp_cfg, &s.isp), TAG, "ISP");
-    ESP_RETURN_ON_ERROR(esp_isp_enable(s.isp), TAG, "ISP enable");
+    // No esp_isp_enable(): ESP-IDF refuses it for a bypassed ISP (ESP_ERR_INVALID_STATE).
+    // Creating the processor already sets up the input path the CSI data goes through.
 
     s.stage = "frame buffer";
     s.done = xSemaphoreCreateBinary();

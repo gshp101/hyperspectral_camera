@@ -678,6 +678,9 @@ static esp_err_t start_stream_server(void)
     cfg.server_port = CONFIG_HSI_HTTP_PORT + 1;
     cfg.ctrl_port = cfg.ctrl_port + 1;
     cfg.max_uri_handlers = 2;
+    // One viewer at a time; a new one (page reload) pushes out the oldest.
+    cfg.max_open_sockets = 3;
+    cfg.lru_purge_enable = true;
     httpd_handle_t server = NULL;
     esp_err_t err = httpd_start(&server, &cfg);
     if (err != ESP_OK) {
@@ -1015,6 +1018,11 @@ esp_err_t web_start(void)
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     cfg.stack_size = 8192;
     cfg.max_uri_handlers = 32;
+    // Browsers open several connections and keep them; close the least recently used
+    // one instead of refusing new ones. Sockets: 12 + 3 here, 3 + 3 for the stream, of
+    // CONFIG_LWIP_MAX_SOCKETS (sdkconfig.defaults).
+    cfg.max_open_sockets = 12;
+    cfg.lru_purge_enable = true;
     httpd_handle_t server = NULL;
     esp_err_t err = httpd_start(&server, &cfg);
     if (err != ESP_OK) {

@@ -33,12 +33,18 @@ CONFIG_FATFS_VFS_FSTAT_BLKSIZE=4096
 # DEV-KIT three of the four USB-A ports go through a CH334 hub), so hub support is on.
 CONFIG_USB_HOST_HUBS_SUPPORTED=y
 CONFIG_USB_HOST_HUB_MULTI_LEVEL=y
+# UVC webcams have large configuration descriptors (every size and frame rate is listed);
+# the 256-byte default makes enumeration fail with "Configuration descriptor larger than
+# control transfer max length".
+CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=4096
 
 # Let the USB host stack's debug messages through (enabled per tag at run time;
 # the default log level stays Info)
 CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y
 
-# Web server
+# Web server. Two HTTP servers (page and viewfinder stream) need more than the default
+# 10 sockets, or new connections fail with "httpd_accept_conn: error in accept (23)".
+CONFIG_LWIP_MAX_SOCKETS=32
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_HTTPD_MAX_URI_LEN=512
 

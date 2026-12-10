@@ -94,6 +94,7 @@ static void usb_lib_task(void *arg)
         if (usb_host_device_addr_list_fill(sizeof(addrs), addrs, &n) == ESP_OK && n != s.usb_devices) {
             usb_diag_note("USB devices enumerated: %d", n);
             s.usb_devices = n;
+            usb_diag_describe_all();
         }
     }
 }

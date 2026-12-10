@@ -136,16 +136,35 @@ static void describe(uint8_t addr)
             }
         }
     }
-    usb_diag_note("NEW device addr %u %04x:%04x \"%s\", %s, %s%s, %s", addr, dd ? dd->idVendor : 0,
+    bool hub = dd && dd->bDeviceClass == 0x09;
+    usb_diag_note("device addr %u %04x:%04x \"%s\", %s, %s%s, %s", addr, dd ? dd->idVendor : 0,
                   dd ? dd->idProduct : 0, prod, speed_name(info.speed), info.parent.dev_hdl ? "behind a hub, " : "",
-                  classes[0] ? classes : "no interfaces", video ? "a webcam" : "not a webcam");
+                  classes[0] ? classes : "no interfaces",
+                  hub ? "a USB hub (the board's own, if 1a86:xxxx); a webcam plugged into it should show up next"
+                      : video ? "a webcam" : "not a webcam");
     usb_host_device_close(s.client, dev);
+}
+
+void usb_diag_describe_all(void)
+{
+    if (!s.client) {
+        return;
+    }
+    uint8_t addrs[16];
+    int n = 0;
+    if (usb_host_device_addr_list_fill(sizeof(addrs), addrs, &n) != ESP_OK) {
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        describe(addrs[i]);
+    }
 }
 
 static void client_cb(const usb_host_client_event_msg_t *msg, void *arg)
 {
     if (msg->event == USB_HOST_CLIENT_EVENT_NEW_DEV) {
-        describe(msg->new_dev.address);
+        // Hubs never come through here (the hub driver keeps them), see usb_diag_describe_all().
+        usb_diag_note("new device at address %u", msg->new_dev.address);
     } else if (msg->event == USB_HOST_CLIENT_EVENT_DEV_GONE) {
         usb_diag_note("device unplugged");
     }

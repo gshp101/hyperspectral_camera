@@ -28,15 +28,16 @@
       <polyline fill="none" stroke="lime" stroke-width="2"></polyline>
     </svg>
   </div>
-  <div id="vfMsg" style="font-family:monospace; background:#fff3cd; padding:8px; display:none"></div>
+  <div id="vfMsg" style="font-family:monospace; white-space:pre-wrap; background:#fff3cd; padding:8px; display:none"></div>
+  <details id="usbLogBox"><summary>USB log</summary><div id="usbLog" style="font-family:monospace; white-space:pre-wrap; background:#f3f3f3; padding:8px; font-size:small"></div></details>
   <div id="slitNote" style="font-size:small"></div>
   <div><button id="webcamTest">Test line grab</button> <span id="webcamInfo"></span> <span id="webcamTestResult"></span></div>
   <div><button id="setOffset">Set target offset</button> <span id="calInfo"></span></div>
 </fieldset>
 
 <fieldset>
-  <legend>HQ camera check</legend>
-  <p style="margin-top:0">Takes one frame from the HQ camera and shows it in colour, shrunk 4 times and
+  <legend>Camera check (HQ camera or OV9281)</legend>
+  <p style="margin-top:0">Takes one frame from the camera and shows it (in colour for the HQ camera), shrunk 4 times and
   brightened. Nothing is saved. Use the colour bars test pattern to check the cable and data
   path without needing a lens or light.</p>
   <label for="pvExposure">Exposure (µs)</label> <input id="pvExposure" type="number" value="66666" min="100" max="1000000"><br>
@@ -47,7 +48,7 @@
     <option value="2">Colour bars</option>
     <option value="3">Grey bars</option>
   </select><br>
-  <button id="pvTake">Test HQ camera</button>
+  <button id="pvTake">Test camera</button>
   <div id="pvInfo" style="white-space:pre-wrap; font-family:monospace; background:#f3f3f3; padding:8px; margin-top:4px">checking…</div>
   <img id="pvImg" alt="" style="display:none; max-width:100%; margin-top:4px">
 </fieldset>
@@ -71,7 +72,7 @@
   a snapshot and the scanner works out which webcam pixel sees each row of the slit.</p>
   <button id="calReg">Take registration snapshot</button>
   <p><b>2. Slit position</b> (optional). With the grating still out, put the slit back and light it
-  evenly. Without this the slit is taken to be at the centre of the HQ camera frame.</p>
+  evenly. Without this the slit is taken to be at the centre of the hyperspectral camera frame.</p>
   <button id="calSlit">Find slit</button>
   or set it by hand: column <input id="slitX" type="number" step="0.1" min="0" max="2027" style="width:6em">
   <button id="slitSet">Set</button>
@@ -106,7 +107,7 @@
     <option value="3">Grey bars</option>
     <option value="1">Solid colour</option>
     <option value="4">PN9 noise</option>
-  </select><br>
+  </select> <small>(the OV9281 has one pattern: grey bars)</small><br>
   <label for="comment">Comment</label> <input id="comment" type="text" size="40"><br>
   <button id="capture">Capture</button>
   <div id="result"></div>
@@ -223,9 +224,12 @@ function showCal() {
     : 'No registration yet: scans use the centre column of the webcam.';
   if (document.activeElement !== document.getElementById('slitX'))
     document.getElementById('slitX').value = cal.slit.x.toFixed(1);
-  document.getElementById('calInfo').textContent = cal.loaded
+  const win = `${cal.sensor} window ${cal.window.ul.join(',')}-${cal.window.lr.join(',')}` +
+    (cal.window.mapped ? ' (moved over from the HQ camera; set it for this sensor)' : '') +
+    (cal.ignored ? `; taken with the other sensor, so ignored: ${cal.ignored}` : '');
+  document.getElementById('calInfo').textContent = (cal.loaded
     ? `calibration ${cal.source}, offset ${cal.webcam_offset.join(', ')}`
-    : 'no calibration.json on the SD card (using built-in window and band)';
+    : 'no calibration.json on the SD card (using built-in window and band)') + '; ' + win;
   document.getElementById('setOffset').disabled = !cal.loaded;
 }
 async function loadCalibration() {
@@ -236,7 +240,7 @@ async function loadCalibration() {
 }
 document.getElementById('setOffset').onclick = () => {
   pickingOffset = true;
-  document.getElementById('calInfo').textContent = 'click the viewfinder where the HQ camera target really is';
+  document.getElementById('calInfo').textContent = 'click the viewfinder where the hyperspectral camera target really is';
 };
 document.getElementById('vf').onclick = async (ev) => {
   if (!pickingOffset) return;
@@ -266,6 +270,7 @@ async function startViewfinder() {
     return;
   }
   band = [w.band_top, w.band_bottom];
+  document.getElementById('usbLog').textContent = (w.usb_log || []).join('\n') || '(nothing yet)';
   const img = document.getElementById('vf');
   const msg = document.getElementById('vfMsg');
   const live = w.connected && w.frames > 0;
@@ -278,6 +283,7 @@ async function startViewfinder() {
     if (w.connected && w.frames === 0) t = 'Webcam is open but no frames have arrived yet.\n' + t;
     msg.textContent = t;
     msg.style.display = 'block';
+    document.getElementById('usbLogBox').open = true;
     if (vfStreaming) {
       img.removeAttribute('src');
       vfStreaming = false;
@@ -307,7 +313,7 @@ async function showCameraStatus() {
   try {
     const st = await (await fetch('/api/status')).json();
     if (st.camera) {
-      el.textContent = `Sensor found (chip id ${st.chip_id}) and running.` +
+      el.textContent = `Sensor ${st.sensor.toUpperCase()} found (chip id ${st.chip_id}, ${st.raw_size[0]}x${st.raw_size[1]}${st.mono ? ' mono' : ''}) and running.` +
         ` Frames captured ${st.camera_frames_ok}, failed ${st.camera_frames_failed}.`;
     } else {
       el.textContent = `Camera NOT working: start-up stopped at "${st.camera_stage}" (${st.camera_error}).\n` +
@@ -347,7 +353,7 @@ document.getElementById('pvTake').onclick = async () => {
     let hint = '';
     if (sat > 1) hint = '\nOver-exposed: lower the exposure.';
     else if (mean < 300) hint = '\nVery dark (near the black level of 256): more light or a longer exposure.';
-    el.textContent = `OK: frame in ${h('X-Capture-Ms')} ms, exposure ${h('X-Exposure-Us')} µs, Bayer ${h('X-Bayer')}\n` +
+    el.textContent = `OK: ${h('X-Sensor')} frame in ${h('X-Capture-Ms')} ms, exposure ${h('X-Exposure-Us')} µs, Bayer ${h('X-Bayer')}\n` +
       `raw values (0-4095): min ${h('X-Raw-Min')}, mean ${h('X-Raw-Mean')}, max ${h('X-Raw-Max')}, ` +
       `${h('X-Saturated-Pct')}% saturated` + hint;
   } catch (e) {

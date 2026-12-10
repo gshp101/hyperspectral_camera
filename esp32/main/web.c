@@ -14,9 +14,10 @@
 #include "esp_timer.h"
 #include "sdkconfig.h"
 #include "hsi_camera.h"
-#include "raw12.h"
+#include "raw_unpack.h"
 #include "stepper.h"
 #include "webcam.h"
+#include "usb_diag.h"
 #include "scan.h"
 #include "calibration.h"
 #include "cal_steps.h"
@@ -102,12 +103,15 @@ static esp_err_t status_get(httpd_req_t *req)
     char ts[32];
     time_t now = time(NULL);
     strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", localtime(&now));
-    char body[640];
+    char body[768];
     snprintf(body, sizeof(body),
-             "{\"camera\":%s,\"chip_id\":\"0x%04x\",\"camera_stage\":\"%s\",\"camera_error\":\"%s\","
-             "\"camera_i2c_found\":\"%s\",\"camera_frames_ok\":%lu,\"camera_frames_failed\":%lu,\"sd\":%s,\"sd_total_mb\":%llu,\"sd_free_mb\":%llu,"
+             "{\"camera\":%s,\"sensor\":\"%s\",\"raw_size\":[%u,%u],\"mono\":%s,\"chip_id\":\"0x%04x\","
+             "\"camera_stage\":\"%s\",\"camera_error\":\"%s\",\"camera_i2c_found\":\"%s\","
+             "\"camera_frames_ok\":%lu,\"camera_frames_failed\":%lu,"
+             "\"sd\":%s,\"sd_total_mb\":%llu,\"sd_free_mb\":%llu,"
              "\"wifi\":\"%s\",\"ip\":\"%s\",\"time\":\"%s\",\"uptime_s\":%lld}",
-             hsi_camera_ready() ? "true" : "false", hsi_camera_chip_id(), cam.stage, cam.error, cam.i2c_found,
+             hsi_camera_ready() ? "true" : "false", hsi_camera_sensor_name(), hsi_camera_width(), hsi_camera_height(),
+             hsi_camera_mono() ? "true" : "false", hsi_camera_chip_id(), cam.stage, cam.error, cam.i2c_found,
              (unsigned long)cam.frames_ok, (unsigned long)cam.frames_failed, storage_ready() ? "true" : "false",
              total >> 20, free_b >> 20, net_is_station() ? "station" : "access point", net_ip(), ts,
              esp_timer_get_time() / 1000000);
@@ -139,7 +143,8 @@ static esp_err_t write_file(const char *path, const void *data, size_t len)
 }
 
 // GET /api/capture?exposure=66666&gain=1.0&pattern=0&comment=...
-// Captures one raw frame and saves IMG_nnnnn.r12 (packed RAW12) and IMG_nnnnn.json.
+// Captures one raw frame and saves IMG_nnnnn.r12 (HQ camera, packed RAW12) or IMG_nnnnn.r10
+// (OV9281, packed RAW10), and IMG_nnnnn.json.
 static esp_err_t capture_get(httpd_req_t *req)
 {
     if (!hsi_camera_ready() || !storage_ready()) {
@@ -149,7 +154,7 @@ static esp_err_t capture_get(httpd_req_t *req)
         return send_json(req, "409 Conflict", "{\"error\":\"a scan or calibration shot is running\"}");
     }
     char v[128];
-    hsi_capture_params_t p = {.exposure_us = 66666, .analog_gain = 1.0f, .pattern = IMX477_TEST_PATTERN_OFF};
+    hsi_capture_params_t p = {.exposure_us = 66666, .analog_gain = 1.0f, .pattern = HSI_TEST_PATTERN_OFF};
     if (query_param(req, "exposure", v, sizeof(v))) {
         long e = atol(v);
         if (e >= 100 && e <= 1000000) {
@@ -165,7 +170,7 @@ static esp_err_t capture_get(httpd_req_t *req)
     if (query_param(req, "pattern", v, sizeof(v))) {
         int t = atoi(v);
         if (t >= 0 && t <= 4) {
-            p.pattern = t;
+            p.pattern = (hsi_test_pattern_t)t;
         }
     }
     char comment[128] = "";
@@ -184,7 +189,7 @@ static esp_err_t capture_get(httpd_req_t *req)
         err = storage_next_name(name, sizeof(name), &number);
     }
     if (err == ESP_OK) {
-        snprintf(path, sizeof(path), STORAGE_DIR "/%s.r12", name);
+        snprintf(path, sizeof(path), STORAGE_DIR "/%s.%s", name, hsi_frame_ext(&fr));
         err = write_file(path, fr.data, fr.len);
     }
     int64_t t2 = esp_timer_get_time();
@@ -194,14 +199,15 @@ static esp_err_t capture_get(httpd_req_t *req)
         strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%S", localtime(&now));
         json_escape(comment, esc, sizeof(esc));
         int n = snprintf(body, sizeof(body),
-                         "{\"file\":\"%s.r12\",\"format\":\"csi2_raw12_packed\",\"width\":%u,\"height\":%u,"
+                         "{\"file\":\"%s.%s\",\"format\":\"%s\",\"width\":%u,\"height\":%u,\"bits\":%u,"
                          "\"bayer\":\"%s\",\"exposure_us\":%lu,\"analog_gain\":%.3f,\"test_pattern\":%d,"
-                         "\"sensor\":\"imx477\",\"mode\":\"2028x1080\",\"time\":\"%s\",\"comment\":\"%s\"}",
-                         name, fr.width, fr.height, fr.bayer, (unsigned long)fr.exposure_us, fr.analog_gain,
-                         (int)p.pattern, ts, esc);
+                         "\"sensor\":\"%s\",\"mode\":\"%ux%u\",\"time\":\"%s\",\"comment\":\"%s\"}",
+                         name, hsi_frame_ext(&fr), hsi_frame_format(&fr), fr.width, fr.height, fr.bits, fr.bayer,
+                         (unsigned long)fr.exposure_us, fr.analog_gain, (int)p.pattern, fr.sensor, fr.width, fr.height,
+                         ts, esc);
         snprintf(path, sizeof(path), STORAGE_DIR "/%s.json", name);
         err = write_file(path, body, n);
-        snprintf(path, sizeof(path), "%s.r12", name);
+        snprintf(path, sizeof(path), "%s.%s", name, hsi_frame_ext(&fr));
         storage_index_add(number, path, comment);
     }
     xSemaphoreGive(s_capture_lock);
@@ -216,8 +222,9 @@ static esp_err_t capture_get(httpd_req_t *req)
 }
 
 // GET /api/camera/preview?exposure=66666&gain=1.0&pattern=0
-// Bring-up check of the HQ camera without the SD card: captures one frame, debayers it
-// and bins 4x4 raw pixels into one output pixel (2028x1080 -> 507x270), stretches the
+// Bring-up check of the camera without the SD card: captures one frame, debayers it
+// (IMX477) and bins 4x4 raw pixels into one output pixel (2028x1080 -> 507x270, OV9281
+// 1280x800 -> 320x200), stretches the
 // brightness, and returns a BMP. Raw statistics come back in X-Raw-* headers.
 #define PV_BIN 4
 static uint32_t s_hist[4096];
@@ -235,7 +242,7 @@ static esp_err_t camera_preview_get(httpd_req_t *req)
         return send_json(req, "409 Conflict", "{\"error\":\"a scan or calibration shot is running\"}");
     }
     char v[32];
-    hsi_capture_params_t p = {.exposure_us = 66666, .analog_gain = 1.0f, .pattern = IMX477_TEST_PATTERN_OFF};
+    hsi_capture_params_t p = {.exposure_us = 66666, .analog_gain = 1.0f, .pattern = HSI_TEST_PATTERN_OFF};
     if (query_param(req, "exposure", v, sizeof(v))) {
         long e = atol(v);
         if (e >= 100 && e <= 1000000) {
@@ -282,8 +289,9 @@ static esp_err_t camera_preview_get(httpd_req_t *req)
         return httpd_resp_send_500(req);
     }
     // Which colour each position of a 2x2 Bayer quad holds: 0 = R, 1 = G, 2 = B.
-    int chan[4];
-    for (int i = 0; i < 4; i++) {
+    // A mono sensor (OV9281) puts every pixel in all three, so it comes out grey.
+    int chan[4] = {1, 1, 1, 1};
+    for (int i = 0; i < 4 && !fr.mono; i++) {
         chan[i] = fr.bayer[i] == 'R' ? 0 : fr.bayer[i] == 'B' ? 2 : 1;
     }
     uint32_t raw_min = 4095, raw_max = 0, saturated = 0;
@@ -291,7 +299,7 @@ static esp_err_t camera_preview_get(httpd_req_t *req)
     memset(s_hist, 0, sizeof(s_hist));
     for (int oy = 0; oy < oh; oy++) {
         for (int k = 0; k < PV_BIN; k++) {
-            raw12_unpack_row(fr.data, fr.width, oy * PV_BIN + k, 0, fr.width, rows + (size_t)k * fr.width);
+            raw_unpack_row(fr.data, fr.width, fr.bits, oy * PV_BIN + k, 0, fr.width, rows + (size_t)k * fr.width);
         }
         for (int ox = 0; ox < ow; ox++) {
             uint32_t sum[3] = {0}, cnt[3] = {0};
@@ -299,9 +307,16 @@ static esp_err_t camera_preview_get(httpd_req_t *req)
                 const uint16_t *r = rows + (size_t)k * fr.width + ox * PV_BIN;
                 for (int x = 0; x < PV_BIN; x++) {
                     uint16_t val = r[x];
-                    int c = chan[(k & 1) * 2 + (x & 1)];
-                    sum[c] += val;
-                    cnt[c]++;
+                    if (fr.mono) {
+                        for (int c = 0; c < 3; c++) {
+                            sum[c] += val;
+                            cnt[c]++;
+                        }
+                    } else {
+                        int c = chan[(k & 1) * 2 + (x & 1)];
+                        sum[c] += val;
+                        cnt[c]++;
+                    }
                     raw_sum += val;
                     raw_min = val < raw_min ? val : raw_min;
                     raw_max = val > raw_max ? val : raw_max;
@@ -319,7 +334,7 @@ static esp_err_t camera_preview_get(httpd_req_t *req)
 
     // Stretch: black level of the sensor to 0, the 99.5th percentile to white, then a
     // square-root curve so dim scenes are still visible.
-    const uint32_t black = 256, total = (uint32_t)ow * oh * 3;
+    const uint32_t black = HSI_BLACK_LEVEL, total = (uint32_t)ow * oh * 3;
     uint32_t acc = 0, white = 4095;
     for (int i = 0; i < 4096; i++) {
         acc += s_hist[i];
@@ -369,6 +384,7 @@ static esp_err_t camera_preview_get(httpd_req_t *req)
     httpd_resp_set_hdr(req, "X-Exposure-Us", h_exp);
     httpd_resp_set_hdr(req, "X-White-Level", h_white);
     httpd_resp_set_hdr(req, "X-Bayer", fr.bayer);
+    httpd_resp_set_hdr(req, "X-Sensor", fr.sensor);
 
     err = httpd_resp_send_chunk(req, (const char *)hdr, sizeof(hdr));
     memset(line, 0, stride);
@@ -561,15 +577,23 @@ static esp_err_t webcam_status_get(httpd_req_t *req)
     char state[128], formats[512];
     json_escape(webcam_state(), state, sizeof(state));
     json_escape(webcam_formats(), formats, sizeof(formats));
-    char body[900];
-    snprintf(body, sizeof(body),
+    const size_t size = 6144;
+    char *body = malloc(size);
+    if (!body) {
+        return httpd_resp_send_500(req);
+    }
+    int n = snprintf(body, size,
              "{\"connected\":%s,\"width\":%u,\"height\":%u,\"fps\":%.1f,\"frames\":%lu,"
              "\"stream_port\":%d,\"band_top\":%d,\"band_bottom\":%d,\"state\":\"%s\",\"usb_devices\":%d,"
-             "\"mjpeg_sizes\":\"%s\"}",
+             "\"mjpeg_sizes\":\"%s\",\"usb_log\":",
              webcam_connected() ? "true" : "false", w, h, fps, (unsigned long)frames,
              CONFIG_HSI_HTTP_PORT + 1, calibration_get()->band_top, calibration_get()->band_bottom, state,
              webcam_usb_devices(), formats);
-    return send_json(req, "200 OK", body);
+    n += usb_diag_events_json(body + n, size - n - 2);
+    snprintf(body + n, size - n, "}");
+    esp_err_t err = send_json(req, "200 OK", body);
+    free(body);
+    return err;
 }
 
 // Bring-up check of the scan path: decode one frame in hardware and take its centre column.
@@ -676,10 +700,12 @@ static esp_err_t calibration_get_handler(httpd_req_t *req)
         return httpd_resp_send_500(req);
     }
     int n = snprintf(body, size,
-                     "{\"loaded\":%s,\"source\":\"%s\",\"window\":{\"ul\":[%u,%u],\"lr\":[%u,%u]},"
+                     "{\"loaded\":%s,\"source\":\"%s\",\"sensor\":\"%s\",\"raw_size\":[%u,%u],\"ignored\":\"%s\","
+                     "\"window\":{\"ul\":[%u,%u],\"lr\":[%u,%u],\"mapped\":%s},"
                      "\"scan_band\":[%d,%d],\"target\":{\"center\":[%d,%d],\"radius\":%d},\"webcam_offset\":[%d,%d],"
                      "\"slit\":{\"x\":%.2f,\"cy\":%.1f,\"dxdy\":%.5f,\"measured\":%s,\"time\":\"%s\"}",
-                     c->loaded ? "true" : "false", src, c->win_x0, c->win_y0, c->win_x1, c->win_y1, c->band_top,
+                     c->loaded ? "true" : "false", src, c->sensor, c->raw_w, c->raw_h, c->ignored, c->win_x0, c->win_y0,
+                     c->win_x1, c->win_y1, c->window_mapped ? "true" : "false", c->band_top,
                      c->band_bottom, c->target_x, c->target_y, c->target_r, c->offset_x, c->offset_y, c->slit.x,
                      c->slit.cy, c->slit.dxdy, c->slit.measured ? "true" : "false", c->slit.time);
     const cal_registration_t *r = &c->reg;
@@ -832,16 +858,40 @@ static esp_err_t calibrate_slit_post(httpd_req_t *req)
     if (!query_param(req, "x", v, sizeof(v))) {
         return send_json(req, "400 Bad Request", "{\"error\":\"x missing\"}");
     }
-    cal_slit_t slit = {.x = strtod(v, NULL), .cy = CAL_RAW_H / 2.0, .measured = false};
+    const calibration_t *cal = calibration_get();
+    cal_slit_t slit = {.x = strtod(v, NULL), .cy = cal->raw_h / 2.0, .measured = false};
     if (query_param(req, "dxdy", v, sizeof(v))) {
         slit.dxdy = strtod(v, NULL);
     }
-    if (slit.x < 0 || slit.x >= CAL_RAW_W || fabs(slit.dxdy) > 0.5) {
+    if (slit.x < 0 || slit.x >= cal->raw_w || fabs(slit.dxdy) > 0.5) {
         return send_json(req, "400 Bad Request", "{\"error\":\"x must be inside the frame\"}");
     }
     time_t now = time(NULL);
     strftime(slit.time, sizeof(slit.time), "%Y-%m-%dT%H:%M:%S", localtime(&now));
     if (calibration_save_slit(&slit) != ESP_OK) {
+        return send_json(req, "500 Internal Server Error", "{\"error\":\"could not save calibration.json\"}");
+    }
+    return calibration_get_handler(req);
+}
+
+// POST /api/calibration/window?ul=466,198&lr=738,786 : the scan window, in raw pixels of this
+// sensor's frame (even numbers, lr exclusive). Kept in calibration.json.
+static esp_err_t calibration_window_post(httpd_req_t *req)
+{
+    char ul[24], lr[24];
+    int a, b, c, d;
+    if (!query_param(req, "ul", ul, sizeof(ul)) || !query_param(req, "lr", lr, sizeof(lr)) ||
+        sscanf(ul, "%d,%d", &a, &b) != 2 || sscanf(lr, "%d,%d", &c, &d) != 2) {
+        return send_json(req, "400 Bad Request", "{\"error\":\"ul=x0,y0 and lr=x1,y1 are needed\"}");
+    }
+    if (calsteps_busy() || scan_running()) {
+        return send_json(req, "409 Conflict", "{\"error\":\"a scan or calibration shot is running\"}");
+    }
+    esp_err_t err = calibration_save_window(a, b, c, d);
+    if (err == ESP_ERR_INVALID_ARG) {
+        return send_json(req, "400 Bad Request", "{\"error\":\"window must be even numbers inside the frame\"}");
+    }
+    if (err != ESP_OK) {
         return send_json(req, "500 Internal Server Error", "{\"error\":\"could not save calibration.json\"}");
     }
     return calibration_get_handler(req);
@@ -989,6 +1039,7 @@ esp_err_t web_start(void)
         {.uri = "/api/scan/cancel", .method = HTTP_POST, .handler = scan_cancel_post},
         {.uri = "/api/calibration", .method = HTTP_GET, .handler = calibration_get_handler},
         {.uri = "/api/calibration/offset", .method = HTTP_POST, .handler = calibration_offset_post},
+        {.uri = "/api/calibration/window", .method = HTTP_POST, .handler = calibration_window_post},
         {.uri = "/api/calibrate/start", .method = HTTP_POST, .handler = calibrate_start_post},
         {.uri = "/api/calibrate/status", .method = HTTP_GET, .handler = calibrate_status_get},
         {.uri = "/api/calibrate/clear", .method = HTTP_POST, .handler = calibrate_clear_post},

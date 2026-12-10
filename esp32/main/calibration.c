@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "sdkconfig.h"
+#include "hsi_camera.h"
 #include "storage.h"
 
 static const char *TAG = "calibration";
@@ -21,17 +22,82 @@ static SemaphoreHandle_t s_lock;
 static void slit_default(cal_slit_t *s)
 {
     memset(s, 0, sizeof(*s));
-    s->x = CAL_RAW_W / 2.0;
-    s->cy = CAL_RAW_H / 2.0;
+    s->x = s_cal.raw_w / 2.0;
+    s->cy = s_cal.raw_h / 2.0;
+}
+
+// Moves a raw coordinate from another sensor's frame to this one: same distance from the frame
+// centre on the sensor surface (the optics stay put, so the spectrum lands in the same place).
+static double map_coord(double v, hsi_sensor_t from, bool vertical)
+{
+    hsi_sensor_t to = hsi_camera_sensor_assumed();
+    if (from == to || from == HSI_SENSOR_NONE) {
+        return v;
+    }
+    uint16_t fw, fh, tw, th;
+    hsi_sensor_frame_size(from, &fw, &fh);
+    hsi_sensor_frame_size(to, &tw, &th);
+    double k = hsi_sensor_pixel_um(from) / hsi_sensor_pixel_um(to);
+    return vertical ? th / 2.0 + (v - fh / 2.0) * k : tw / 2.0 + (v - fw / 2.0) * k;
+}
+
+// Sets the window from coordinates on the given sensor's frame, moved to this sensor and kept
+// inside its frame (even numbers).
+static void set_window(int x0, int y0, int x1, int y1, hsi_sensor_t from)
+{
+    int a = (int)lround(map_coord(x0, from, false)), b = (int)lround(map_coord(y0, from, true));
+    int c = (int)lround(map_coord(x1, from, false)), d = (int)lround(map_coord(y1, from, true));
+    s_cal.window_mapped = from != HSI_SENSOR_NONE && from != hsi_camera_sensor_assumed();
+    a = a < 0 ? 0 : a;
+    b = b < 0 ? 0 : b;
+    c = c > s_cal.raw_w ? s_cal.raw_w : c;
+    d = d > s_cal.raw_h ? s_cal.raw_h : d;
+    if (c - a < 16 || d - b < 16) {   // nothing sensible left: whole frame
+        a = b = 0;
+        c = s_cal.raw_w;
+        d = s_cal.raw_h;
+    }
+    s_cal.win_x0 = a & ~1;
+    s_cal.win_y0 = b & ~1;
+    s_cal.win_x1 = (c + 1) & ~1;
+    s_cal.win_y1 = (d + 1) & ~1;
+    if (s_cal.win_x1 > s_cal.raw_w) {
+        s_cal.win_x1 = s_cal.raw_w & ~1;
+    }
+    if (s_cal.win_y1 > s_cal.raw_h) {
+        s_cal.win_y1 = s_cal.raw_h & ~1;
+    }
+}
+
+// Sensor a section of calibration.json was made with (no "sensor" key: the HQ camera, as
+// everything written before the OV9281 was supported). Notes the section when it is ignored.
+static bool section_matches(const cJSON *o, const char *what)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, "sensor");
+    const char *name = cJSON_IsString(v) ? v->valuestring : "imx477";
+    if (strcmp(name, s_cal.sensor) == 0) {
+        return true;
+    }
+    ESP_LOGW(TAG, "%s in %s was taken with the %s, the camera is the %s: ignored, take it again", what, CAL_PATH,
+             name, s_cal.sensor);
+    size_t n = strlen(s_cal.ignored);
+    snprintf(s_cal.ignored + n, sizeof(s_cal.ignored) - n, "%s%s", n ? " " : "", what);
+    return false;
 }
 
 static void set_defaults(void)
 {
     memset(&s_cal, 0, sizeof(s_cal));
-    s_cal.win_x0 = CONFIG_HSI_WINDOW_X0;
-    s_cal.win_y0 = CONFIG_HSI_WINDOW_Y0;
-    s_cal.win_x1 = CONFIG_HSI_WINDOW_X1;
-    s_cal.win_y1 = CONFIG_HSI_WINDOW_Y1;
+    hsi_sensor_t sensor = hsi_camera_sensor_assumed();
+    strlcpy(s_cal.sensor, hsi_sensor_name(sensor), sizeof(s_cal.sensor));
+    hsi_sensor_frame_size(sensor, &s_cal.raw_w, &s_cal.raw_h);
+    // The Kconfig window is in HQ camera coordinates.
+    set_window(CONFIG_HSI_WINDOW_X0, CONFIG_HSI_WINDOW_Y0, CONFIG_HSI_WINDOW_X1, CONFIG_HSI_WINDOW_Y1,
+               HSI_SENSOR_IMX477);
+    if (CONFIG_HSI_WINDOW_X1 == 0 && CONFIG_HSI_WINDOW_Y1 == 0) {
+        s_cal.win_x0 = s_cal.win_y0 = s_cal.win_x1 = s_cal.win_y1 = 0;   // whole frames
+        s_cal.window_mapped = false;
+    }
     s_cal.band_top = CONFIG_HSI_FOV_BAND_TOP;
     s_cal.band_bottom = CONFIG_HSI_FOV_BAND_BOTTOM;
     s_cal.target_x = -1;   // no target until a calibration is loaded
@@ -115,9 +181,9 @@ static void load_registration(const cJSON *o)
     cal_registration_t *r = &s_cal.reg;
     cm_warp_t *w = &r->warp;
     w->degree = (int)get_num(o, "degree", 0);
-    w->cx = get_num(o, "cx", CAL_RAW_W / 2.0);
-    w->cy = get_num(o, "cy", CAL_RAW_H / 2.0);
-    w->norm = get_num(o, "norm", CAL_RAW_W / 2.0);
+    w->cx = get_num(o, "cx", s_cal.raw_w / 2.0);
+    w->cy = get_num(o, "cy", s_cal.raw_h / 2.0);
+    w->norm = get_num(o, "norm", s_cal.raw_w / 2.0);
     int nb = w->degree >= 2 ? 6 : 3;
     int w_ok = 0, h_ok = 0;
     if ((w->degree != 1 && w->degree != 2) || w->norm <= 0 || get_nums(o, "col", w->col, CM_BASIS) < nb ||
@@ -230,7 +296,17 @@ static void load_pi_wavelengths(const cJSON *root)
     s_cal.pi_wl_n = n;
     s_cal.pi_wl_nm0 = first;
     s_cal.pi_wl_step = (last - first) / (n - 1);
-    s_cal.pi_wl_x0 = get_num(root, "wavelengths_first_column", s_cal.win_x0 + 2);
+    // The Pi's list is in HQ camera columns (convert_calibration.py); the window may have been moved.
+    const cJSON *win = cJSON_GetObjectItemCaseSensitive(root, "window");
+    const cJSON *ul = cJSON_GetObjectItemCaseSensitive(win, "ul");
+    double first_col = cJSON_IsArray(ul) ? cJSON_GetNumberValue(cJSON_GetArrayItem(ul, 0)) + 2 : CONFIG_HSI_WINDOW_X0 + 2;
+    if (isnan(first_col)) {
+        first_col = CONFIG_HSI_WINDOW_X0 + 2;
+    }
+    first_col = get_num(root, "wavelengths_first_column", first_col);
+    double k = hsi_sensor_pixel_um(HSI_SENSOR_IMX477) / hsi_sensor_pixel_um(hsi_camera_sensor_assumed());
+    s_cal.pi_wl_x0 = map_coord(first_col, HSI_SENSOR_IMX477, false);
+    s_cal.pi_wl_step /= k;
 }
 
 esp_err_t calibration_load(void)
@@ -254,10 +330,10 @@ esp_err_t calibration_load(void)
     int a, b, c, d;
     const cJSON *win = cJSON_GetObjectItemCaseSensitive(root, "window");
     if (get_pair(win, "ul", &a, &b) && get_pair(win, "lr", &c, &d) && a >= 0 && b >= 0 && c > a && d > b) {
-        s_cal.win_x0 = a & ~1;
-        s_cal.win_y0 = b & ~1;
-        s_cal.win_x1 = (c + 1) & ~1;
-        s_cal.win_y1 = (d + 1) & ~1;
+        // "sensor" in the window object: the frame it is in (Pi files have none: the HQ camera).
+        const cJSON *ws = cJSON_GetObjectItemCaseSensitive(win, "sensor");
+        hsi_sensor_t from = cJSON_IsString(ws) ? hsi_sensor_from_name(ws->valuestring) : HSI_SENSOR_IMX477;
+        set_window(a, b, c, d, from == HSI_SENSOR_NONE ? HSI_SENSOR_IMX477 : from);
     }
     if (get_pair(root, "scan_band", &a, &b) && b > a) {
         s_cal.band_top = a;
@@ -279,11 +355,11 @@ esp_err_t calibration_load(void)
         strlcpy(s_cal.source, src->valuestring, sizeof(s_cal.source));
     }
     const cJSON *o = cJSON_GetObjectItemCaseSensitive(root, "registration");
-    if (cJSON_IsObject(o)) {
+    if (cJSON_IsObject(o) && section_matches(o, "registration")) {
         load_registration(o);
     }
     o = cJSON_GetObjectItemCaseSensitive(root, "slit");
-    if (cJSON_IsObject(o)) {
+    if (cJSON_IsObject(o) && section_matches(o, "slit")) {
         s_cal.slit.x = get_num(o, "x", s_cal.slit.x);
         s_cal.slit.cy = get_num(o, "cy", s_cal.slit.cy);
         s_cal.slit.dxdy = get_num(o, "dxdy", 0);
@@ -292,18 +368,19 @@ esp_err_t calibration_load(void)
         get_str(o, "time", s_cal.slit.time, sizeof(s_cal.slit.time));
     }
     o = cJSON_GetObjectItemCaseSensitive(root, "smile");
-    if (cJSON_IsObject(o)) {
+    if (cJSON_IsObject(o) && section_matches(o, "smile")) {
         load_smile(o);
     }
     o = cJSON_GetObjectItemCaseSensitive(root, "wavelength");
-    if (cJSON_IsObject(o)) {
+    if (cJSON_IsObject(o) && section_matches(o, "wavelength")) {
         load_wavelength(o);
     }
     load_pi_wavelengths(root);
     s_cal.loaded = true;
     s_json = root;
-    ESP_LOGI(TAG, "loaded %s: window %u,%u-%u,%u band %d-%d target %d,%d offset %d,%d, registration %s, smile %s",
-             CAL_PATH, s_cal.win_x0, s_cal.win_y0, s_cal.win_x1, s_cal.win_y1, s_cal.band_top, s_cal.band_bottom,
+    ESP_LOGI(TAG, "loaded %s for the %s: window %u,%u-%u,%u%s band %d-%d target %d,%d offset %d,%d, registration %s, smile %s",
+             CAL_PATH, s_cal.sensor, s_cal.win_x0, s_cal.win_y0, s_cal.win_x1, s_cal.win_y1,
+             s_cal.window_mapped ? " (moved from the HQ camera frame)" : "", s_cal.band_top, s_cal.band_bottom,
              s_cal.target_x, s_cal.target_y, s_cal.offset_x, s_cal.offset_y, s_cal.reg.valid ? "yes" : "no",
              s_cal.smile.valid ? "yes" : "no", s_cal.wl.valid ? "yes" : "no");
     return ESP_OK;
@@ -394,7 +471,7 @@ esp_err_t calibration_save_registration(const cal_registration_t *r)
     cJSON_AddItemToObject(o, "col", doubles(w->col, nb));
     cJSON_AddItemToObject(o, "row", doubles(w->row, nb));
     cJSON_AddItemToObject(o, "webcam_size", cJSON_CreateIntArray((const int[]){r->webcam_w, r->webcam_h}, 2));
-    cJSON_AddItemToObject(o, "picam_size", cJSON_CreateIntArray((const int[]){CAL_RAW_W, CAL_RAW_H}, 2));
+    cJSON_AddItemToObject(o, "picam_size", cJSON_CreateIntArray((const int[]){s_cal.raw_w, s_cal.raw_h}, 2));
     cJSON_AddNumberToObject(o, "ncc", r->ncc);
     cJSON_AddNumberToObject(o, "overlap", r->overlap);
     cJSON_AddNumberToObject(o, "scale", r->scale);
@@ -402,10 +479,32 @@ esp_err_t calibration_save_registration(const cal_registration_t *r)
     cJSON_AddBoolToObject(o, "mirrored", r->mirrored);
     cJSON_AddNumberToObject(o, "exposure_us", r->exposure_us);
     cJSON_AddStringToObject(o, "time", r->time);
+    cJSON_AddStringToObject(o, "sensor", s_cal.sensor);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_cal.reg = *r;
     s_cal.reg.valid = true;
     put_item_locked("registration", o);
+    esp_err_t err = save_locked();
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+esp_err_t calibration_save_window(int x0, int y0, int x1, int y1)
+{
+    if ((x0 | y0 | x1 | y1) & 1 || x0 < 0 || y0 < 0 || x1 <= x0 || y1 <= y0 || x1 > s_cal.raw_w || y1 > s_cal.raw_h) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddItemToObject(o, "ul", cJSON_CreateIntArray((const int[]){x0, y0}, 2));
+    cJSON_AddItemToObject(o, "lr", cJSON_CreateIntArray((const int[]){x1, y1}, 2));
+    cJSON_AddStringToObject(o, "sensor", s_cal.sensor);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_cal.win_x0 = x0;
+    s_cal.win_y0 = y0;
+    s_cal.win_x1 = x1;
+    s_cal.win_y1 = y1;
+    s_cal.window_mapped = false;
+    put_item_locked("window", o);
     esp_err_t err = save_locked();
     xSemaphoreGive(s_lock);
     return err;
@@ -421,6 +520,7 @@ static cJSON *slit_json(const cal_slit_t *s)
     cJSON_AddBoolToObject(o, "measured", s->measured);
     cJSON_AddNumberToObject(o, "contrast", s->contrast);
     cJSON_AddStringToObject(o, "time", s->time);
+    cJSON_AddStringToObject(o, "sensor", s_cal.sensor);
     return o;
 }
 
@@ -452,6 +552,7 @@ esp_err_t calibration_save_smile(const cal_smile_t *s)
     cJSON_AddItemToObject(o, "rows", cJSON_CreateIntArray((const int[]){s->y0, s->y1}, 2));
     cJSON_AddNumberToObject(o, "exposure_us", s->exposure_us);
     cJSON_AddStringToObject(o, "time", s->time);
+    cJSON_AddStringToObject(o, "sensor", s_cal.sensor);
     // Measured block shifts, for checking the fit: [row, shift px, weight (0 = rejected)].
     cJSON *pts = cJSON_CreateArray();
     for (int b = 0; b < f->nblocks; b++) {
@@ -492,6 +593,7 @@ esp_err_t calibration_save_wavelength(const cal_wavelength_t *w)
     cJSON_AddNumberToObject(o, "angle", w->angle_deg);
     cJSON_AddNumberToObject(o, "exposure_us", w->exposure_us);
     cJSON_AddStringToObject(o, "time", w->time);
+    cJSON_AddStringToObject(o, "sensor", s_cal.sensor);
     // Wavelength at the first and last column of the scan window, for a quick look.
     const double ends[2] = {cm_wl_nm(f, s_cal.win_x0), cm_wl_nm(f, s_cal.win_x1 - 1)};
     cJSON *we = cJSON_CreateArray();
@@ -544,10 +646,11 @@ void calibration_wavelength_prior(double *x0, double *nm0, double *nm_per_px)
         *nm0 = s_cal.pi_wl_nm0;
         *nm_per_px = s_cal.pi_wl_step;
     } else {
-        // pi2web_calibration2.pkl: 401.08 nm at column 468, 1.1135 nm per column.
-        *x0 = 468;
+        // pi2web_calibration2.pkl: 401.08 nm at HQ camera column 468, 1.1135 nm per column;
+        // on another sensor the same place on the sensor surface.
+        *x0 = map_coord(468, HSI_SENSOR_IMX477, false);
         *nm0 = 401.08;
-        *nm_per_px = 1.1135;
+        *nm_per_px = 1.1135 * hsi_sensor_pixel_um(hsi_camera_sensor_assumed()) / hsi_sensor_pixel_um(HSI_SENSOR_IMX477);
     }
 }
 

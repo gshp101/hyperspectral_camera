@@ -37,7 +37,7 @@ esp_err_t storage_init(void)
         .allocation_unit_size = 64 * 1024,
     };
     ESP_RETURN_ON_ERROR(esp_vfs_fat_sdmmc_mount(STORAGE_MOUNT, &host, &slot, &mount_cfg, &s_card),
-                        TAG, "mount failed; is a FAT32/exFAT card inserted?");
+                        TAG, "mount failed; the card must be formatted FAT32 (exFAT is not supported)");
     sdmmc_card_print_info(stdout, s_card);
     mkdir(STORAGE_DIR, 0775);
     return ESP_OK;

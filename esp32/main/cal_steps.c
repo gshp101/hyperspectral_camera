@@ -14,7 +14,7 @@
 #include "calib_math.h"
 #include "calibration.h"
 #include "hsi_camera.h"
-#include "raw12.h"
+#include "raw_unpack.h"
 #include "scan.h"
 #include "stepper.h"
 #include "storage.h"
@@ -22,7 +22,7 @@
 
 static const char *TAG = "cal_steps";
 
-#define BLACK_LEVEL 256          // IMX477 12-bit black level
+#define BLACK_LEVEL HSI_BLACK_LEVEL   // 12-bit scale, both sensors
 #define SAT_LEVEL 4000
 #define SMILE_MARGIN 32          // extra columns each side of the window for the smile shot
 #define JPEG_MAX (512 * 1024)
@@ -73,7 +73,7 @@ static void measure(const hsi_frame_t *fr, int x0, int y0, int x1, int y1, uint1
     memset(hist, 0, sizeof(hist));
     uint32_t n = 0;
     for (int y = y0; y < y1; y += 4) {
-        raw12_unpack_row(fr->data, fr->width, y, x0, x1 - x0, row);
+        raw_unpack_row(fr->data, fr->width, fr->bits, y, x0, x1 - x0, row);
         for (int x = 0; x < x1 - x0; x++) {
             hist[row[x] & 0xfff]++;
         }
@@ -99,10 +99,10 @@ static void measure(const hsi_frame_t *fr, int x0, int y0, int x1, int y1, uint1
 static esp_err_t capture_exposed(uint32_t req_us, int x0, int y0, int x1, int y1, hsi_frame_t *fr, int *p995,
                                  float *sat)
 {
-    uint16_t *row = malloc(CAL_RAW_W * sizeof(uint16_t));
+    uint16_t *row = malloc(HSI_MAX_WIDTH * sizeof(uint16_t));
     ESP_RETURN_ON_FALSE(row, ESP_ERR_NO_MEM, TAG, "no memory");
     hsi_capture_params_t cp = {.exposure_us = req_us ? req_us : 20000, .analog_gain = 1.0f,
-                               .pattern = IMX477_TEST_PATTERN_OFF};
+                               .pattern = HSI_TEST_PATTERN_OFF};
     esp_err_t err = ESP_OK;
     for (int it = 0; it < 8; it++) {
         err = hsi_camera_capture(&cp, fr);
@@ -141,19 +141,19 @@ static esp_err_t capture_exposed(uint32_t req_us, int x0, int y0, int x1, int y1
 
 static esp_err_t save_raw(const char *base, const hsi_frame_t *fr, const char *comment)
 {
-    char path[64], body[384], ts[32];
-    snprintf(path, sizeof(path), STORAGE_DIR "/%s.r12", base);
+    char path[64], body[448], ts[32];
+    snprintf(path, sizeof(path), STORAGE_DIR "/%s.%s", base, hsi_frame_ext(fr));
     FILE *f = fopen(path, "wb");
     ESP_RETURN_ON_FALSE(f, ESP_FAIL, TAG, "cannot write %s", path);
     bool ok = fwrite(fr->data, 1, fr->len, f) == fr->len;
     ok = fclose(f) == 0 && ok;
     now_str(ts, sizeof(ts));
     int n = snprintf(body, sizeof(body),
-                     "{\"file\":\"%s.r12\",\"format\":\"csi2_raw12_packed\",\"width\":%u,\"height\":%u,"
+                     "{\"file\":\"%s.%s\",\"format\":\"%s\",\"width\":%u,\"height\":%u,\"bits\":%u,"
                      "\"bayer\":\"%s\",\"exposure_us\":%lu,\"analog_gain\":%.3f,\"test_pattern\":0,"
-                     "\"sensor\":\"imx477\",\"mode\":\"2028x1080\",\"time\":\"%s\",\"comment\":\"%s\"}",
-                     base, fr->width, fr->height, fr->bayer, (unsigned long)fr->exposure_us, fr->analog_gain, ts,
-                     comment);
+                     "\"sensor\":\"%s\",\"mode\":\"%ux%u\",\"time\":\"%s\",\"comment\":\"%s\"}",
+                     base, hsi_frame_ext(fr), hsi_frame_format(fr), fr->width, fr->height, fr->bits, fr->bayer,
+                     (unsigned long)fr->exposure_us, fr->analog_gain, fr->sensor, fr->width, fr->height, ts, comment);
     snprintf(path, sizeof(path), STORAGE_DIR "/%s.json", base);
     f = fopen(path, "wb");
     if (f) {
@@ -163,7 +163,8 @@ static esp_err_t save_raw(const char *base, const hsi_frame_t *fr, const char *c
     return ok ? ESP_OK : ESP_FAIL;
 }
 
-// 2x2 Bayer sums: one luminance pixel per Bayer cell (scale 2, offset 0.5 in raw pixels).
+// 2x2 sums: one luminance pixel per Bayer cell (scale 2, offset 0.5 in raw pixels). The mono
+// OV9281 is binned the same way: the registration works at this scale either way.
 static esp_err_t binned_luma(const hsi_frame_t *fr, cm_img_t *P)
 {
     int w = fr->width / 2, h = fr->height / 2;
@@ -175,8 +176,8 @@ static esp_err_t binned_luma(const hsi_frame_t *fr, cm_img_t *P)
     }
     uint16_t *r1 = r0 + fr->width;
     for (int j = 0; j < h; j++) {
-        raw12_unpack_row(fr->data, fr->width, 2 * j, 0, fr->width, r0);
-        raw12_unpack_row(fr->data, fr->width, 2 * j + 1, 0, fr->width, r1);
+        raw_unpack_row(fr->data, fr->width, fr->bits, 2 * j, 0, fr->width, r0);
+        raw_unpack_row(fr->data, fr->width, fr->bits, 2 * j + 1, 0, fr->width, r1);
         float *o = P->px + (size_t)j * w;
         for (int i = 0; i < w; i++) {
             o[i] = (float)(r0[2 * i] + r0[2 * i + 1] + r1[2 * i] + r1[2 * i + 1] - 4 * BLACK_LEVEL);
@@ -230,7 +231,7 @@ static void exposure_note(int p995, float sat, char *out, size_t len)
     if (sat > 0.002f) {
         snprintf(out, len, " Warning: %.1f%% of pixels saturated; lower the exposure.", sat * 100);
     } else if (p995 < 800) {
-        snprintf(out, len, " Warning: the image is dim (peak %d of 4095); raise the exposure or add light.", p995);
+        snprintf(out, len, " Warning: the image is dim (peak %d of 4095, 12-bit scale); raise the exposure or add light.", p995);
     }
 }
 
@@ -245,7 +246,7 @@ static void do_registration(void)
         fail("no webcam connected");
         return;
     }
-    if (capture_exposed(s_req_exposure, 0, 0, CAL_RAW_W, CAL_RAW_H, &fr, &p995, &sat) != ESP_OK) {
+    if (capture_exposed(s_req_exposure, 0, 0, hsi_camera_width(), hsi_camera_height(), &fr, &p995, &sat) != ESP_OK) {
         fail("camera capture failed");
         return;
     }
@@ -315,7 +316,7 @@ static void do_slit(void)
     int p995;
     float sat;
     cm_img_t P = {0};
-    if (capture_exposed(s_req_exposure, 0, 0, CAL_RAW_W, CAL_RAW_H, &fr, &p995, &sat) != ESP_OK) {
+    if (capture_exposed(s_req_exposure, 0, 0, hsi_camera_width(), hsi_camera_height(), &fr, &p995, &sat) != ESP_OK) {
         fail("camera capture failed");
         return;
     }
@@ -351,7 +352,7 @@ static void do_smile(void)
     int x0 = cal->win_x0 - SMILE_MARGIN, x1 = cal->win_x1 + SMILE_MARGIN;
     int y0 = cal->win_y0, y1 = cal->win_y1;
     x0 = x0 < 0 ? 0 : x0 & ~1;
-    x1 = x1 > CAL_RAW_W ? CAL_RAW_W : x1 & ~1;
+    x1 = x1 > hsi_camera_width() ? hsi_camera_width() : x1 & ~1;
     hsi_frame_t fr;
     int p995;
     float sat;
@@ -371,7 +372,7 @@ static void do_smile(void)
         return;
     }
     for (int r = 0; r < nr; r++) {
-        raw12_unpack_row(fr.data, fr.width, y0 + r, x0, nc, strip + (size_t)r * nc);
+        raw_unpack_row(fr.data, fr.width, fr.bits, y0 + r, x0, nc, strip + (size_t)r * nc);
     }
     int rc = cm_smile_measure(strip, nc, nc, nr, x0, y0, 8, 2 * SMILE_MARGIN - 4, 2, &sm->fit);
     free(strip);
@@ -424,7 +425,7 @@ static void do_wavelength(void)
     int x0 = cal->win_x0 - WL_MARGIN, x1 = cal->win_x1 + WL_MARGIN;
     int y0 = cal->win_y0 & ~1, y1 = cal->win_y1 & ~1;
     x0 = x0 < 0 ? 0 : x0 & ~1;
-    x1 = x1 > CAL_RAW_W ? CAL_RAW_W : x1 & ~1;
+    x1 = x1 > hsi_camera_width() ? hsi_camera_width() : x1 & ~1;
     const int nc = x1 - x0, nr = y1 - y0;
     const cm_smile_t *smile = cal->smile.valid ? &cal->smile.fit : NULL;
     const float angle = s_req_angle, half = angle / 2;
@@ -460,7 +461,7 @@ static void do_wavelength(void)
     }
 
     hsi_capture_params_t cp = {.exposure_us = s_req_exposure ? s_req_exposure : WL_START_EXPOSURE,
-                               .analog_gain = 1.0f, .pattern = IMX477_TEST_PATTERN_OFF};
+                               .analog_gain = 1.0f, .pattern = HSI_TEST_PATTERN_OFF};
     if (sweep) {
         moved = true;
         if (stepper_rotate_to(half, STEP_PERIOD_MS) != STEPPER_OK) {
@@ -482,12 +483,13 @@ static void do_wavelength(void)
         }
         s_st.exposure_us = fr.exposure_us;
         for (int r = 0; r < nr; r++) {
-            raw12_unpack_row(fr.data, fr.width, y0 + r, x0, nc, strip + (size_t)r * nc);
+            raw_unpack_row(fr.data, fr.width, fr.bits, y0 + r, x0, nc, strip + (size_t)r * nc);
         }
         float sc = 0;
         int satd = 0;
         float *sp = specs + (size_t)n * nc;
-        cm_wl_frame_spectrum(strip, nc, nc, nr, x0, y0, smile, BLACK_LEVEL, SAT_LEVEL, work, sp, &sc, &satd);
+        cm_wl_frame_spectrum(strip, nc, nc, nr, x0, y0, smile, hsi_camera_cfa(), BLACK_LEVEL, SAT_LEVEL, work, sp, &sc,
+                             &satd);
         // Counts per 10 ms, so frames taken after an exposure change add up fairly.
         float k = 10000.0f / (float)(fr.exposure_us ? fr.exposure_us : 1);
         for (int c = 0; c < nc; c++) {

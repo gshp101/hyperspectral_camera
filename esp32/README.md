@@ -133,6 +133,35 @@ to quit. Go to **Hyperspectral scanner** and set:
   check](#board-settings-to-check) and [Motor wiring](#motor-wiring) below. The defaults
   are fine for a first build.
 
+#### Keep your settings across updates
+
+Updates sometimes change `sdkconfig.defaults`, and an existing `sdkconfig` ignores those
+changes until you delete it, which also deletes your Wi-Fi password and other settings.
+Save your own settings once, in `sdkconfig.local`:
+
+```sh
+python3 tools/save_local_config.py
+```
+
+It compares your `sdkconfig` with a fresh one made from `sdkconfig.defaults` and writes every
+option you changed in menuconfig (Wi-Fi, time zone, pins, sensor...) to `sdkconfig.local`.
+The build applies that file on top of `sdkconfig.defaults` whenever it makes a new
+`sdkconfig`, and git ignores it, so the password never leaves your computer. Run the script
+again after you change something in menuconfig (`--dry-run` only prints what it would save).
+After that, updating is always:
+
+```sh
+git pull
+rm sdkconfig
+idf.py build
+```
+
+For just the network and time zone, a one-line version also works:
+
+```sh
+grep -E '^CONFIG_HSI_(WIFI_SSID|WIFI_PASSWORD|AP_SSID|AP_PASSWORD|HOSTNAME|NTP_SERVER|TIMEZONE)=' sdkconfig > sdkconfig.local
+```
+
 ### 6. Build
 
 ```sh
@@ -284,7 +313,7 @@ the tools.
 
 | Problem | Fix |
 | --- | --- |
-| Viewfinder says "no USB device" after updating | Hub support is new in `sdkconfig.defaults`, and an existing `sdkconfig` keeps the old setting. Delete `esp32/sdkconfig`, then `idf.py set-target esp32p4` and build again (or turn on Component config -> USB-OTG -> Support Hubs in menuconfig). Then try the other USB-A ports or the other jumper position. |
+| Viewfinder says "no USB device" after updating | Hub support is new in `sdkconfig.defaults`, and an existing `sdkconfig` keeps the old setting. Delete `esp32/sdkconfig` (save your settings first, see [Keep your settings across updates](#keep-your-settings-across-updates)), then build again (or turn on Component config -> USB-OTG -> Support Hubs in menuconfig). Then try the other USB-A ports or the other jumper position. |
 | `esp-hosted ... major version mismatch — OTA coprocessor from host` | The ESP32-C6's Wi-Fi firmware is older than the P4's ESP-Hosted. It is only a warning: if the log goes on to `joined "<network>"`, Wi-Fi works and nothing needs doing. Updating the C6 is only needed if Wi-Fi fails. |
 | Camera check says "I2C answered: nothing" | The sensor isn't powered or the bus is wrong: ribbon cable seated and the right way round at both ends, the camera I2C pins and power enable GPIO in menuconfig -> Hyperspectral scanner -> HQ Camera. |
 | Camera check: found on I2C but "no frame arrived over MIPI CSI" | I2C works but image data doesn't: reseat the ribbon cable at both ends and check the MIPI LDO settings in menuconfig. |

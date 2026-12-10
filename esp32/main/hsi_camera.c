@@ -37,6 +37,7 @@ static struct {
     isp_proc_handle_t isp;
     uint8_t *buf;
     size_t buf_len;
+    size_t buf_alloc_len;     // buf_len rounded up to whole cache lines
     SemaphoreHandle_t done;
     volatile int64_t done_time;
     hsi_capture_params_t current;
@@ -361,7 +362,13 @@ static esp_err_t camera_init(void)
     ESP_RETURN_ON_ERROR(esp_cam_ctlr_enable(s.csi), TAG, "CSI enable");
 
     ESP_RETURN_ON_ERROR(esp_cam_ctlr_get_frame_buffer_len(s.csi, &s.buf_len), TAG, "fb len");
-    s.buf = esp_cam_ctlr_alloc_buffer(s.csi, s.buf_len, MALLOC_CAP_SPIRAM);
+    // The CSI driver syncs the cache over the whole buffer after every frame, and that
+    // asserts unless the buffer starts and ends on a cache line (64 bytes in PSRAM).
+    // esp_cam_ctlr_alloc_buffer() doesn't align it, so allocate it here.
+    const size_t align = 128;   // a multiple of the P4's cache line sizes
+    size_t alloc_len = (s.buf_len + align - 1) / align * align;
+    s.buf = heap_caps_aligned_calloc(align, 1, alloc_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
+    s.buf_alloc_len = alloc_len;
     ESP_RETURN_ON_FALSE(s.buf, ESP_ERR_NO_MEM, TAG, "no PSRAM for %u byte frame", (unsigned)s.buf_len);
 
     s.current = (hsi_capture_params_t){.exposure_us = 66666, .analog_gain = 1.0f, .pattern = HSI_TEST_PATTERN_OFF};
@@ -405,7 +412,7 @@ void hsi_camera_diag(hsi_camera_diag_t *d)
 
 static esp_err_t grab_one(uint32_t timeout_ms)
 {
-    esp_cam_ctlr_trans_t trans = {.buffer = s.buf, .buflen = s.buf_len};
+    esp_cam_ctlr_trans_t trans = {.buffer = s.buf, .buflen = s.buf_alloc_len};
     xSemaphoreTake(s.done, 0);
     ESP_RETURN_ON_ERROR(esp_cam_ctlr_receive(s.csi, &trans, timeout_ms), TAG, "receive");
     if (xSemaphoreTake(s.done, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
@@ -443,7 +450,7 @@ esp_err_t hsi_camera_capture(const hsi_capture_params_t *params, hsi_frame_t *fr
         }
     }
     s.frames_ok++;
-    esp_cache_msync(s.buf, s.buf_len, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+    esp_cache_msync(s.buf, s.buf_alloc_len, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
 
     *frame = (hsi_frame_t){
         .data = s.buf,

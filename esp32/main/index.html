@@ -38,7 +38,8 @@
 <fieldset>
   <legend>Camera check (HQ camera or OV9281)</legend>
   <p style="margin-top:0">Takes one frame from the camera and shows it (in colour for the HQ camera), shrunk 4 times and
-  brightened. Nothing is saved. Use the colour bars test pattern to check the cable and data
+  brightened. Nothing is saved. <b>Live view</b> repeats this frame after frame; for focusing, tick
+  <b>Zoom</b> and turn the lens until the focus score is highest. Use the colour bars test pattern to check the cable and data
   path without needing a lens or light.</p>
   <label for="pvExposure">Exposure (µs)</label> <input id="pvExposure" type="number" value="66666" min="100" max="1000000"><br>
   <label for="pvGain">Analogue gain</label> <input id="pvGain" type="number" value="1.0" step="0.1" min="1" max="22"><br>
@@ -48,7 +49,10 @@
     <option value="2">Colour bars</option>
     <option value="3">Grey bars</option>
   </select><br>
+  <label><input id="pvZoom" type="checkbox"> Zoom: centre at full resolution (for focusing)</label><br>
   <button id="pvTake">Test camera</button>
+  <button id="pvLive">Live view</button>
+  <span id="pvFocus" style="font-family:monospace"></span>
   <div id="pvInfo" style="white-space:pre-wrap; font-family:monospace; background:#f3f3f3; padding:8px; margin-top:4px">checking…</div>
   <img id="pvImg" alt="" style="display:none; max-width:100%; margin-top:4px">
 </fieldset>
@@ -326,39 +330,87 @@ async function showCameraStatus() {
   }
 }
 showCameraStatus();
-document.getElementById('pvTake').onclick = async () => {
+// One frame from the camera into the preview. Returns false if it failed.
+let pvBestFocus = 0, pvLastKey = '';
+async function grabPreview() {
   const el = document.getElementById('pvInfo');
   const img = document.getElementById('pvImg');
+  const zoom = document.getElementById('pvZoom').checked;
   const q = new URLSearchParams({
     exposure: document.getElementById('pvExposure').value,
     gain: document.getElementById('pvGain').value,
     pattern: document.getElementById('pvPattern').value,
+    zoom: zoom ? 1 : 0,
   });
-  el.textContent = 'capturing…';
+  // The best focus score only means something for the same scene and settings.
+  if (q.toString() !== pvLastKey) {
+    pvBestFocus = 0;
+    pvLastKey = q.toString();
+  }
+  const t0 = performance.now();
   try {
     const r = await fetch('/api/camera/preview?' + q);
     if (!r.ok) {
       const j = await r.json().catch(() => ({error: r.statusText}));
       el.textContent = 'Failed: ' + j.error;
-      img.style.display = 'none';
-      return;
+      return false;
     }
     const h = (k) => r.headers.get(k);
     const blob = await r.blob();
-    if (img.src) URL.revokeObjectURL(img.src);
+    const old = img.src;
     img.src = URL.createObjectURL(blob);
+    if (old) URL.revokeObjectURL(old);
     img.style.display = 'block';
+    img.style.width = zoom ? '100%' : '';
+    img.style.imageRendering = zoom ? 'pixelated' : '';
     const sat = parseFloat(h('X-Saturated-Pct'));
     const mean = parseFloat(h('X-Raw-Mean'));
+    const focus = parseFloat(h('X-Focus'));
+    pvBestFocus = Math.max(pvBestFocus, focus);
+    document.getElementById('pvFocus').textContent =
+      `focus ${focus.toFixed(2)} (best ${pvBestFocus.toFixed(2)})`;
     let hint = '';
     if (sat > 1) hint = '\nOver-exposed: lower the exposure.';
     else if (mean < 300) hint = '\nVery dark (near the black level of 256): more light or a longer exposure.';
-    el.textContent = `OK: ${h('X-Sensor')} frame in ${h('X-Capture-Ms')} ms, exposure ${h('X-Exposure-Us')} µs, Bayer ${h('X-Bayer')}\n` +
+    el.textContent = `OK: ${h('X-Sensor')} frame in ${h('X-Capture-Ms')} ms (${Math.round(performance.now() - t0)} ms with transfer), ` +
+      `exposure ${h('X-Exposure-Us')} µs, ${zoom ? 'centre at full resolution' : 'whole frame, 4x smaller'}\n` +
       `raw values (0-4095): min ${h('X-Raw-Min')}, mean ${h('X-Raw-Mean')}, max ${h('X-Raw-Max')}, ` +
       `${h('X-Saturated-Pct')}% saturated` + hint;
+    return true;
   } catch (e) {
     el.textContent = 'Failed: ' + e;
+    return false;
   }
+}
+let pvLive = false;
+document.getElementById('pvTake').onclick = async () => {
+  if (pvLive) return;
+  document.getElementById('pvInfo').textContent = 'capturing…';
+  await grabPreview();
+};
+// Live view: frame after frame until stopped. Turn the lens until the focus score peaks.
+document.getElementById('pvLive').onclick = async () => {
+  const btn = document.getElementById('pvLive');
+  if (pvLive) {
+    pvLive = false;
+    return;
+  }
+  pvLive = true;
+  btn.textContent = 'Stop live view';
+  document.getElementById('pvTake').disabled = true;
+  let fails = 0;
+  while (pvLive) {
+    if (await grabPreview()) {
+      fails = 0;
+    } else if (++fails >= 3) {
+      break;   // e.g. a scan started, or the camera stopped answering
+    } else {
+      await new Promise((res) => setTimeout(res, 1000));
+    }
+  }
+  pvLive = false;
+  btn.textContent = 'Live view';
+  document.getElementById('pvTake').disabled = false;
 };
 let lastCalState = '';
 async function refreshCalSteps() {

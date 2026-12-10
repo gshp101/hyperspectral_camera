@@ -236,7 +236,9 @@ right even in hub mode with no internet time server.
 Before mounting the optics, check the camera path. The quickest check is the **HQ camera
 check** box on the page: it says whether the sensor was found (and if not, where start-up
 stopped and which I2C addresses answered), and **Test HQ camera** shows one frame in colour
-straight away, with no SD card needed. Try it first with **Colour bars**: clean vertical
+straight away, with no SD card needed. **Live view** keeps taking frames (a few per second)
+until you stop it; to focus, tick **Zoom** (the centre of the frame at full resolution) and
+turn the lens until the focus score next to the buttons is at its highest. Try it first with **Colour bars**: clean vertical
 bars mean the cable and data path work; then turn the pattern off and point it at a lit scene.
 
 To check a saved raw file on the computer as well:
@@ -582,8 +584,9 @@ point, password `hyperspectral`, and browse to http://192.168.4.1/).
 HTTP API: `GET /api/status`, `GET /api/capture?exposure=66666&gain=1.0&pattern=0&comment=...`,
 `GET /api/files`, `GET /files/<name>`, `POST /api/time?epoch_ms=...`,
 `GET /api/motor/status`, `POST /api/motor/calibrate`, `POST /api/motor/move?angle=-45`,
-`POST /api/motor/sleep`, `GET /api/camera/preview?exposure=66666&gain=1.0&pattern=0` (one
-frame as a BMP, debayered and shrunk 4x, raw statistics in `X-Raw-*` headers), `GET /api/webcam/status`, `GET /api/webcam/test`,
+`POST /api/motor/sleep`, `GET /api/camera/preview?exposure=66666&gain=1.0&pattern=0&zoom=0` (one
+frame as a BMP, debayered and shrunk 4x or with `zoom=1` the centre at full resolution;
+raw statistics in `X-Raw-*` headers and a focus score in `X-Focus`), `GET /api/webcam/status`, `GET /api/webcam/test`,
 `POST /api/scan/start?angle=90&exposure=66666&comment=...`, `GET /api/scan/status`,
 `POST /api/scan/cancel`, `GET /api/calibration`, `POST /api/calibration/offset?col=..&row=..`,
 `POST /api/calibration/window?ul=466,198&lr=738,786`,

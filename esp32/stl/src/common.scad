@@ -1,0 +1,67 @@
+// Shared dimensions and helpers for the slit sandwich, grating holder and enclosure.
+// Change a value here and re-export every part that uses it.
+
+$fn = 96;
+eps = 0.01;
+
+/* ---- S-mount lens thread (M12 x 0.5) ---- */
+tapped       = false;  // true: plain 11.5 mm bore, cut the thread with an M12x0.5 tap
+thread_d     = 12;
+thread_p     = 0.5;
+thread_clear = 0.25;   // diametral clearance on a printed thread
+thread_len   = 8;
+
+/* ---- slit sandwich block ---- */
+blk_w     = 34;              // square footprint
+blk_t     = 11;              // each half
+bolt_xy   = [12.5, 13.5];    // 4x M3 through bolts
+m3_clear  = 3.3;
+m3_pilot  = 2.6;             // M3 self-tapping into plastic (or 4.0 for heat-set inserts)
+m2_pilot  = 1.7;
+m2_clear  = 2.4;
+nut_af    = 5.6;
+nut_depth = 2.6;
+
+/* ---- grating ---- */
+grating_sq    = 12.7;
+grating_t     = 3.0;   // GT13-03
+grating_clear = 0.2;
+grating_tilt  = 10;    // deg, in the dispersion plane
+lines_per_mm  = 300;   // Thorlabs GT13-03: 300 l/mm, 17.5 deg blaze, 12.7 x 12.7 x 3 mm
+centre_nm     = 550;   // camera axis follows this wavelength (first order)
+order_side    = 1;     // 1 or -1: which first order the camera looks at
+
+// deviation of the centre wavelength from the incoming axis
+dev = order_side * (asin(centre_nm * 1e-6 * lines_per_mm + sin(grating_tilt)) - grating_tilt);
+
+/* ---- helpers ---- */
+module thread_cutter(len) {   // external thread solid, used to cut the internal thread
+    r_maj = (thread_d + thread_clear) / 2;
+    r_min = (thread_d - 1.0825*thread_p + thread_clear) / 2;
+    r_in  = r_min - 0.2;
+    wr = 0.42; wc = 0.06;
+    n = 48;
+    N = ceil((len + 2) / thread_p) * n;
+    pts = [ for (i=[0:N]) let(a=i*360/n, z=-1 + i*thread_p/n) each [
+        [r_in*cos(a),  r_in*sin(a),  z - wr/2],
+        [r_maj*cos(a), r_maj*sin(a), z - wc/2],
+        [r_maj*cos(a), r_maj*sin(a), z + wc/2],
+        [r_in*cos(a),  r_in*sin(a),  z + wr/2] ] ];
+    faces = concat(
+        [ for (i=[0:N-1], k=[0:3]) let(a=4*i, b=4*(i+1)) [a+k, b+k, b+(k+1)%4, a+(k+1)%4] ],
+        [[0,1,2,3]], [[4*N+3, 4*N+2, 4*N+1, 4*N]] );
+    intersection() {
+        union() {
+            polyhedron(pts, faces, convexity=10);
+            translate([0,0,-1]) cylinder(r=r_min, h=len+2);
+        }
+        translate([0,0,-eps]) cylinder(r=r_maj+1, h=len+2*eps);
+    }
+}
+
+module lens_thread(len) {
+    if (tapped) translate([0,0,-eps]) cylinder(d=11.5, h=len+2*eps);
+    else thread_cutter(len);
+}
+
+module nut_trap() { cylinder(d=nut_af/cos(30), h=nut_depth, $fn=6); }

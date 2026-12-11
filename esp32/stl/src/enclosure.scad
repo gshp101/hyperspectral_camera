@@ -1,0 +1,217 @@
+// Enclosure for the ESP32-P4 board, OV9281 camera, buck converter and stepper driver board.
+// The camera half of the grating holder bolts to the outside of the front wall; the camera
+// board hangs inside on M2 standoffs and looks out through the wall opening.
+// The USB webcam is glued onto a pad on the lid.
+//
+//   box   print open side up
+//   lid   print flat; 4x M3 screws into the corner posts
+// Export one part:  openscad -D 'part="box"' -o enclosure_box.stl enclosure.scad
+//
+// CHECK the board positions and port cutouts against your parts before printing.
+// They are all parameters below.
+
+include <common.scad>
+use <grating_holder.scad>
+use <slit_sandwich.scad>
+
+part = "assembly";   // box | lid | assembly | exploded
+
+wall  = 3;
+floor_t = 3;
+in_w  = 112;   // inside X
+in_d  = 122;   // inside Y (front wall at Y=0)
+in_h  = 58;    // inside Z
+corner_post = 9;
+lid_t = 3;
+
+out_w = in_w + 2*wall;
+out_d = in_d + 2*wall;
+out_h = in_h + floor_t;
+
+/* ---- camera position on the front wall ---- */
+cam_x = out_w/2;          // optical axis, from the box's left outer face
+cam_z = floor_t + 32;     // optical axis, from the bottom
+cam_open = 27;            // square opening for the lens holder and standoffs
+wall_screws = [[19,0], [-19,0], [0,19], [0,-19]];
+
+/* ---- ESP32-P4-WIFI6-DEV-KIT: 85 x 56 mm, Pi-B style holes (CHECK) ---- */
+esp_size  = [85, 56];
+esp_holes = [[3.5,3.5], [61.5,3.5], [3.5,52.5], [61.5,52.5]];
+esp_pos   = [in_w - 85 - 2, 34];   // board corner, inside coordinates
+esp_standoff = 6;
+m25_pilot = 2.2;
+
+/* ---- buck converter (LM2596 module default: 43 x 21, 2 holes) ---- */
+buck_size  = [43, 21];
+buck_holes = [[6.5, 2.5], [36.5, 18.5]];
+buck_pos   = [4, in_d - 21 - 4];
+
+/* ---- stepper driver board (generic; set to your board) ---- */
+drv_size  = [40, 30];
+drv_holes = [[3,3], [37,3], [3,27], [37,27]];
+drv_pos   = [in_w - 40 - 4, in_d - 30 - 4];
+board_standoff = 5;
+
+/* ---- wall cutouts: [wall, centre along wall, centre height, width, height] ----
+   wall: "back", "left", "right". Heights from the box bottom. */
+cutouts = [
+    ["right", 34 + 28, floor_t + esp_standoff + 10, 52, 18],  // ESP32 USB-A/RJ45 edge (CHECK)
+    ["left",  60,      floor_t + esp_standoff + 4,  14,  8],  // USB-C programming port (CHECK)
+];
+round_holes = [   // [wall, centre along wall, height, diameter]
+    ["back", 22,  floor_t + 20, 8.0],   // 5.5 x 2.1 mm panel DC jack (motor supply)
+    ["back", 60,  floor_t + 20, 8.0],   // motor cable
+];
+
+/* ---- webcam pad on the lid ---- */
+cam_pad      = [45, 32];   // webcam footprint
+cam_pad_pos  = [out_w/2, 26];   // centre, from the box's front-left corner, above the optics
+cam_cable_d  = 10;
+vent_rects   = [[6, in_d-30, 44, 24], [in_w-46, in_d-36, 44, 30]];   // over buck and driver
+
+/* ---- mounting holes under the box ---- */
+base_holes = [[-15,-15], [15,-15], [-15,15], [15,15]];   // M3, around the box centre
+base_hole_centre = [cam_x, out_d/2];
+
+module rounded_box(size, r) {
+    hull() for (x=[r, size[0]-r], y=[r, size[1]-r]) translate([x,y,0]) cylinder(r=r, h=size[2], $fn=32);
+}
+
+module standoffs(pos, holes, h, pilot) {
+    for (p=holes) translate([wall + pos[0] + p[0], wall + pos[1] + p[1], floor_t - eps])
+        difference() { cylinder(d=6, h=h+eps, $fn=32); cylinder(d=pilot, h=h+1, $fn=24); }
+}
+
+module box() {
+    difference() {
+        union() {
+            difference() {
+                rounded_box([out_w, out_d, out_h], 4);
+                translate([wall, wall, floor_t]) cube([in_w, in_d, in_h + 1]);
+            }
+            // corner posts for the lid
+            for (x=[wall, out_w - wall - corner_post], y=[wall, out_d - wall - corner_post])
+                translate([x, y, 0]) cube([corner_post, corner_post, out_h]);
+            standoffs(esp_pos,  esp_holes,  esp_standoff,  m25_pilot);
+            standoffs(buck_pos, buck_holes, board_standoff, m3_pilot);
+            standoffs(drv_pos,  drv_holes,  board_standoff, m3_pilot);
+            // bosses under the base mounting holes
+            for (p=base_holes) translate([base_hole_centre[0]+p[0], base_hole_centre[1]+p[1], 0])
+                cylinder(d=8, h=floor_t + 4, $fn=32);
+        }
+        // lid screw pilots
+        for (x=[wall + corner_post/2, out_w - wall - corner_post/2], y=[wall + corner_post/2, out_d - wall - corner_post/2])
+            translate([x, y, out_h - 10]) cylinder(d=m3_pilot, h=11, $fn=24);
+        // camera opening and the 4 screws that hold the camera half
+        translate([cam_x - cam_open/2, -1, cam_z - cam_open/2]) cube([cam_open, wall + 2, cam_open]);
+        for (s=wall_screws) translate([cam_x + s[0], -1, cam_z + s[1]]) rotate([-90,0,0])
+            cylinder(d=m3_clear, h=wall + 2, $fn=24);
+        // port cutouts
+        for (c=cutouts) wall_place(c[0], c[1], c[2])
+            translate([-c[3]/2, -c[4]/2, -1]) cube([c[3], c[4], wall + 2]);
+        for (c=round_holes) wall_place(c[0], c[1], c[2]) translate([0,0,-1]) cylinder(d=c[3], h=wall + 2);
+        // base mounting holes (M3 pilots from below)
+        for (p=base_holes) translate([base_hole_centre[0]+p[0], base_hole_centre[1]+p[1], -eps])
+            cylinder(d=m3_pilot, h=floor_t + 3, $fn=24);
+    }
+}
+
+// local frame on a wall: x along the wall, y up, z into the box
+module wall_place(w, along, h) {
+    if (w == "back")  translate([along + wall, out_d, h]) rotate([90, 0, 0]) children();
+    if (w == "left")  translate([0, along + wall, h]) rotate([90, 0, 90]) children();
+    if (w == "right") translate([out_w, along + wall, h]) rotate([90, 0, -90]) children();
+}
+
+module lid() {   // modelled in place: bottom face at z = out_h
+    translate([0, 0, out_h]) difference() {
+        union() {
+            rounded_box([out_w, out_d, lid_t], 4);
+            // lip that drops inside the walls
+            translate([wall + 0.3, wall + corner_post + 0.3, -2]) cube([in_w - 0.6, in_d - 2*corner_post - 0.6, 2 + eps]);
+            translate([wall + corner_post + 0.3, wall + 0.3, -2]) cube([in_w - 2*corner_post - 0.6, in_d - 0.6, 2 + eps]);
+        }
+        // hollow the lip so the lid stays light
+        translate([wall + 2.3, wall + corner_post + 2.3, -3]) cube([in_w - 4.6, in_d - 2*corner_post - 4.6, 3]);
+        translate([wall + corner_post + 2.3, wall + 2.3, -3]) cube([in_w - 2*corner_post - 4.6, in_d - 4.6, 3]);
+        for (x=[wall + corner_post/2, out_w - wall - corner_post/2], y=[wall + corner_post/2, out_d - wall - corner_post/2])
+            translate([x, y, -1]) { cylinder(d=m3_clear, h=10, $fn=24); translate([0,0,lid_t-1.6+1]) cylinder(d=6, h=3, $fn=32); }
+        // webcam pad: 1 mm recess that locates the webcam while the glue sets
+        translate([cam_pad_pos[0] - cam_pad[0]/2, cam_pad_pos[1] - cam_pad[1]/2, lid_t - 1]) cube([cam_pad[0], cam_pad[1], 2]);
+        // webcam cable hole just behind the pad
+        translate([cam_pad_pos[0], cam_pad_pos[1] + cam_pad[1]/2 + cam_cable_d/2 + 2, -5]) cylinder(d=cam_cable_d, h=10);
+        // vents
+        for (v=vent_rects) for (i=[0:floor((v[2]-2)/5)])
+            translate([wall + v[0] + i*5, wall + v[1], -5]) cube([2, v[3], 10]);
+    }
+}
+
+// boards as plain blocks, for checking the fit
+module boards() {
+    color("green", 0.8) translate([wall + esp_pos[0], wall + esp_pos[1], floor_t + esp_standoff]) cube([esp_size[0], esp_size[1], 1.6]);
+    color("green", 0.5) translate([wall + esp_pos[0] + esp_size[0] - 18, wall + esp_pos[1] + 2, floor_t + esp_standoff + 1.6]) cube([18, 52, 16]);   // USB stack
+    color("blue", 0.8)  translate([wall + buck_pos[0], wall + buck_pos[1], floor_t + board_standoff]) cube([buck_size[0], buck_size[1], 14]);
+    color("red", 0.8)   translate([wall + drv_pos[0], wall + drv_pos[1], floor_t + board_standoff]) cube([drv_size[0], drv_size[1], 14]);
+    // camera board, 8 mm standoffs behind the wall's outer face
+    color("purple", 0.8) translate([cam_x - 12.5, 8, cam_z - 13.5]) cube([25, 1.6, 24]);
+    color("black") translate([cam_x - 7, 1, cam_z - 7]) cube([14, 7, 14]);   // M12 holder
+    color("gray") translate([cam_pad_pos[0] - cam_pad[0]/2, cam_pad_pos[1] - cam_pad[1]/2, out_h + lid_t - 1]) cube([cam_pad[0], cam_pad[1], 25]);   // webcam (approx.)
+}
+
+// optics in place: camera frame -> enclosure (camera axis out through the front)
+module optics(e=0) {
+    translate([cam_x, -e*10, cam_z]) rotate([90, 0, 0]) {
+        grating_holder(e);
+        // slit sandwich bolted on the telescope half
+        translate([0, 0, gz_c]) rotate([0, dev, 0]) translate([0, 0, tel_off + blk_t + e*14])
+            rotate([180, 0, 0]) slit_sandwich(e);
+    }
+}
+
+/* ---- brace: front wall -> bottom of the slit sandwich ---- */
+// The sandwich's bottom face is horizontal at cam_z - blk_w/2; each half has an M3 pilot
+// in it, at the middle of the half. The brace screws to the front wall (2x M3 + nuts inside)
+// and to those two pilots through slots.
+gz_c     = 14;     // grating centre above the wall (grating_holder zg)
+tel_off  = 18;     // grating centre -> sandwich face (grating_holder tel_len)
+brace_w  = 30;
+brace_t  = 8;      // stays under the grating holder (which starts 10 mm up)
+sand_bot = cam_z - blk_w/2;
+function tel_pt(d) = [cam_x + sin(dev)*d, -(gz_c + cos(dev)*d)];
+brace_holes = [tel_pt(tel_off + blk_t/2), tel_pt(tel_off + 1.5*blk_t)];
+module brace() {
+    difference() {
+        union() {
+            // flange against the front wall, under the camera half
+            translate([cam_x - 20, -4, 0]) cube([40, 4, cam_z - 25 - 0.5]);
+            // floor arm out to beyond the sandwich
+            hull() {
+                translate([cam_x - brace_w/2, -4, 0]) cube([brace_w, 4, brace_t]);
+                for (p=brace_holes) translate([p[0], p[1], 0]) cylinder(d=brace_w*0.8, h=brace_t);
+            }
+            // tower up to the sandwich's bottom face
+            hull() for (p=brace_holes) translate([p[0], p[1], 0])
+                rotate([0,0,dev]) translate([-9, -6, 0]) cube([18, 12, sand_bot - 0.2]);
+        }
+        // wall screws
+        for (sx=[-1,1]) translate([cam_x + sx*14, 1, floor_t + 3.5]) rotate([90,0,0]) cylinder(d=m3_clear, h=10, $fn=24);
+        // slotted M3 holes into the sandwich (slots along the optical axis), heads from below
+        for (p=brace_holes) translate([p[0], p[1], -1]) rotate([0,0,dev]) {
+            hull() for (dy=[-1,1]) translate([0, dy, 0]) cylinder(d=m3_clear, h=60, $fn=24);
+            hull() for (dy=[-1,1]) translate([0, dy, 0]) cylinder(d=6.4, h=sand_bot - 6 + 1, $fn=32);
+        }
+    }
+}
+
+if (part == "brace") brace();
+if (part == "box") box();
+if (part == "lid") translate([0, out_d, out_h + lid_t]) rotate([180, 0, 0]) lid();   // printed top face down
+if (part == "assembly" || part == "exploded") {
+    e = part == "exploded" ? 1 : 0;
+    color("dimgray", 0.9) box();
+    translate([0, 0, e*40]) color("slategray", 0.9) lid();
+    boards();
+    optics(e);
+    translate([0, -e*10, -e*20]) color("darkslategray") brace();
+}
+echo(str("Outside size ", out_w, " x ", out_d, " x ", out_h + lid_t, " mm"));

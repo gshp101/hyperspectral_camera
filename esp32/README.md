@@ -316,7 +316,7 @@ the tools.
 | Problem | Fix |
 | --- | --- |
 | Viewfinder says "no USB device" after updating | Hub support is new in `sdkconfig.defaults`, and an existing `sdkconfig` keeps the old setting. Delete `esp32/sdkconfig` (save your settings first, see [Keep your settings across updates](#keep-your-settings-across-updates)), then build again (or turn on Component config -> USB-OTG -> Support Hubs in menuconfig). Then try the other USB-A ports or the other jumper position. |
-| `esp-hosted ... major version mismatch — OTA coprocessor from host` | The ESP32-C6's Wi-Fi firmware is older than the P4's ESP-Hosted. Wi-Fi usually still works, but update the C6 from the web page: see [ESP32-C6 Wi-Fi firmware](#esp32-c6-wi-fi-firmware). |
+| `esp-hosted ... major version mismatch — OTA coprocessor from host` | The ESP32-C6's Wi-Fi firmware is older than the P4's ESP-Hosted. Wi-Fi usually still works, but update the C6: see [ESP32-C6 Wi-Fi firmware](#esp32-c6-wi-fi-firmware). |
 | Camera check says "I2C answered: nothing" | The sensor isn't powered or the bus is wrong: ribbon cable seated and the right way round at both ends, the camera I2C pins and power enable GPIO in menuconfig -> Hyperspectral scanner -> HQ Camera. |
 | Camera check: found on I2C but "no frame arrived over MIPI CSI" | I2C works but image data doesn't: reseat the ribbon cable at both ends and check the MIPI LDO settings in menuconfig. |
 | `idf.py: command not found` | ESP-IDF isn't loaded in this terminal. Run `get_idf` (or `. ~/esp/esp-idf/export.sh`). If that file doesn't exist, ESP-IDF isn't cloned yet: do step 2. `brew install` alone never provides `idf.py`. |
@@ -351,13 +351,16 @@ major version mismatch — OTA coprocessor from host
 The P4 firmware carries a matching C6 firmware (`c6_firmware/esp_hosted_c6.bin`) and can
 install it over the link between the two chips. No extra cable or tool is needed.
 
+The update is done once per board, so the page no longer has a button for it. If a
+board still needs it (the boot log shows `coprocessor=0.0.0`):
+
 1. Build and flash the P4 as usual (steps 6 and 8). Wi-Fi works with the old C6 firmware.
-2. Open the scanner's page in the browser. Near the bottom, **Wi-Fi chip firmware** shows
-   both versions, for example "Wi-Fi chip runs 0.0.0 ✗ needs updating".
-3. Click **Update Wi-Fi chip** and confirm. Leave the board powered. It takes about a
-   minute, and the progress shows in the box and in the serial monitor.
-4. The board restarts by itself. Reload the page after about 15 seconds. The box should
-   now say "✓ matches", and the boot log `esp-hosted fw versions: host=3.1.0 coprocessor=3.1.0 (match)`.
+2. Check the versions: open `http://<scanner address>/api/c6` in the browser.
+3. Start the update from a terminal on the same network:
+   `curl -X POST http://<scanner address>/api/c6/update`. Leave the board powered. It
+   takes about a minute; reload `/api/c6` or watch the serial monitor for progress.
+4. The board restarts by itself. The boot log should then say
+   `esp-hosted fw versions: host=3.1.0 coprocessor=3.1.0 (match)`.
 
 If the update fails part way, the C6 keeps running its old firmware (it only switches
 after the whole image has arrived and checked out), so Wi-Fi still works and you can try
@@ -666,7 +669,7 @@ python3 tools/read_raw.py IMG_00001.json --window 466 198 738 786   # Pi calibra
 | `tools/check_calibration.py` | Checks the registration and smile on a computer |
 | `tools/convert_calibration.py` | Converts the Pi calibration pickle to `calibration.json` for the SD card |
 | `tools/gen_imx477_regs.py` | Regenerates the register tables from the Raspberry Pi Linux driver |
-| `main/c6_update.c` | Installs the built-in ESP-Hosted firmware on the ESP32-C6 Wi-Fi chip (web page button) |
+| `main/c6_update.c` | Installs the built-in ESP-Hosted firmware on the ESP32-C6 Wi-Fi chip (`/api/c6/update`) |
 | `c6_firmware/` | That ESP32-C6 firmware image, built by `tools/build_c6_firmware.sh` |
 
 The register tables are values read out of the Raspberry Pi Linux `imx477` driver (GPL-2.0)

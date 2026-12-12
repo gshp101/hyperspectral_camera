@@ -14,22 +14,23 @@ include <common.scad>
 part = "exploded";   // camera_half | telescope_half | assembly | exploded | section
 
 gh_w      = 50;    // square footprint of both halves at the split
-zg        = 14;    // grating centre above the wall
+zg        = 16;    // grating centre above the wall
 tel_len   = 18;    // grating centre -> slit sandwich face, along the telescope axis
 flange_t  = 5;     // telescope half flange thickness
 bump_h    = 0.3;   // crush bumps under the grating's corners
 squeeze   = 0.15;
 pocket_d  = grating_t + bump_h - squeeze;
 
-/* ---- OV9281 board (CHECK against your board) ---- */
-// Default: Pi-camera-style 25 x 24 mm board, holes 21 x 12.5 mm, lens not centred between rows.
-cam_holes       = [[-10.5, -7.46], [10.5, -7.46], [-10.5, 5.04], [10.5, 5.04]];  // relative to lens axis
+/* ---- OV9281 board: M2 holes on the corners of a 28.5 mm square (Joe's board) ----
+   Assumes the lens is centred in the square. */
+cam_hole_sq     = 28.5;
+cam_holes       = [ for (sx=[-1,1], sy=[-1,1]) [sx*cam_hole_sq/2, sy*cam_hole_sq/2] ];  // relative to lens axis
 cam_standoff    = 8;    // M2 standoff length: camera half back face -> board front
 holder_sq       = 16;   // relief for the board's M12 lens holder
 holder_depth    = 4;    // how far the relief goes into the camera half
 lens_bore       = 14.5; // camera lens barrel
 lens_bore_top   = 8;
-wall_screws     = [[19,0], [-19,0], [0,19], [0,-19]];   // M3 from inside the box
+wall_screws     = [[21.5,0], [-21.5,0], [0,21.5], [0,-21.5]];   // M3 from inside the box, outside the wall opening
 half_screws     = [[21,21], [-21,21], [21,-21], [-21,-21]];  // telescope -> camera half
 
 tel_ang = dev;                  // telescope axis, from the camera axis
@@ -63,7 +64,7 @@ module camera_half() {
         // wall screws (M3, from inside the box)
         for (s=wall_screws) translate([s[0], s[1], -eps]) cylinder(d=m3_pilot, h=6, $fn=24);
         // telescope half screws (M3, from the outside)
-        for (s=half_screws) grating_frame() translate([s[0], s[1], -8]) cylinder(d=m3_pilot, h=9, $fn=24);
+        for (s=half_screws) grating_frame() translate([s[0], s[1], -7]) cylinder(d=m3_pilot, h=8, $fn=24);
         // slit-direction mark on the top edge
         translate([-0.4, gh_w/2-0.6, 2]) cube([0.8, 1, 4]);
     }

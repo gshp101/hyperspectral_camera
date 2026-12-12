@@ -32,7 +32,7 @@ objective lens (S-mount) → slit → collimator lens (S-mount) → GT13-03 grat
 ## Slit block
 
 - Slit runs vertically. The carrier slides in sideways and is pushed against the closed end of the channel, which sets the slit's position across the dispersion. Sideways play only moves it along the slit, so reinserting it keeps the wavelength calibration (check it anyway).
-- 4x M3x25 bolts: heads in the hex pockets of the objective half, through both halves, into the telescope half. Other screws: telescope half to camera half 4x M3x12; camera half to wall 4x M3x8 from inside; camera board 4x M2 standoffs, 8 mm. Don't over-tighten; the carrier must still slide.
+- 4x M3x25 bolts: heads in the hex pockets of the objective half, through both halves, into the telescope half. Other screws: telescope half to camera half 4x M3x10; camera half to wall 4x M3x8 from inside; camera board 4x M2 standoffs, 8 mm. Don't over-tighten; the carrier must still slide.
 - Focus each lens by screwing it in or out, then lock it with an M12x0.5 lock nut.
 - Printed threads work at 0.1 mm layers. For a cleaner thread, set `tapped = true` in `common.scad` and cut it with an M12x0.5 tap.
 
@@ -51,7 +51,7 @@ objective lens (S-mount) → slit → collimator lens (S-mount) → GT13-03 grat
 - **ESP32-P4 DEV-KIT** (85 x 56 mm, M2.5 holes 58 x 49 mm, from Waveshare's drawing) sits in the back-right corner on 6 mm standoffs. The GPIO header faces the front, the USB-A and Ethernet edge is against the right wall and the USB-C edge is against the back wall. The right wall has openings for the two stacked USB-A ports (centres 8.95 and 26.95 mm from the header edge) and the RJ45 jack (45.82 mm). The back wall has openings for the two USB-C ports. Their positions (10 and 26 mm from the board's left edge) are scaled from a photo, so check them.
 - **Buck converter**: LM2596 module, 45 x 23 mm, on 5 mm standoffs at the front left. Its two diagonal M3 holes are scaled from photos (about 30 x 16.6 mm apart). There are standoffs for both diagonals, so it fits either way round.
 - **Stepper driver**: a generic 40 x 30 mm board with 4 holes at the front right. Set `drv_size` and `drv_holes` to your board.
-- **OV9281 board** (still unconfirmed): assumed Pi-camera-style 25 x 24 mm, holes 21 x 12.5 mm (`cam_holes` in `grating_holder.scad`), on 8 mm M2 standoffs.
+- **OV9281 board**: M2 holes on the corners of a 28.5 mm square (`cam_hole_sq` in `grating_holder.scad`), on 8 mm M2 standoffs, lens assumed centred in the square. The front-wall opening is 34 mm square so the standoffs pass through.
 - Left wall: 8 mm holes for a 5.5 x 2.1 mm panel DC jack and the motor cable.
 - Underneath: 4x M3 pilots on a 30 mm square for mounting to the scan motor.
 - The lid's corner posts hang from the top (45° taper, prints without supports) so the board's corners fit under them.

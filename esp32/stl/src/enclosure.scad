@@ -31,8 +31,9 @@ out_h = in_h + floor_t;
 /* ---- camera position on the front wall ---- */
 cam_x = out_w/2;          // optical axis, from the box's left outer face
 cam_z = floor_t + 32;     // optical axis, from the bottom
-cam_open = 27;            // square opening for the lens holder and standoffs
-wall_screws = [[19,0], [-19,0], [0,19], [0,-19]];
+cam_open = 34;            // square opening: passes the M2 standoffs on the 28.5 mm square
+wall_screws = [[21.5,0], [-21.5,0], [0,21.5], [0,-21.5]];
+cam_board = 32;           // OV9281 board outline, for the preview only (CHECK)
 
 /* ---- Waveshare ESP32-P4 DEV-KIT: 85 x 56 mm, holes 58 x 49 mm (Waveshare drawing) ----
    Board lies with its GPIO header toward the front, USB-A + Ethernet edge against the right
@@ -176,7 +177,7 @@ module boards() {
     color("blue", 0.8)  translate([wall + buck_pos[0], wall + buck_pos[1], floor_t + board_standoff]) cube([buck_size[0], buck_size[1], 14]);
     color("red", 0.8)   translate([wall + drv_pos[0], wall + drv_pos[1], floor_t + board_standoff]) cube([drv_size[0], drv_size[1], 14]);
     // camera board, 8 mm standoffs behind the wall's outer face
-    color("purple", 0.8) translate([cam_x - 12.5, 8, cam_z - 13.5]) cube([25, 1.6, 24]);
+    color("purple", 0.8) translate([cam_x - cam_board/2, 8, cam_z - cam_board/2]) cube([cam_board, 1.6, cam_board]);
     color("black") translate([cam_x - 7, 1, cam_z - 7]) cube([14, 7, 14]);   // M12 holder
     color("gray") translate([cam_pad_pos[0] - cam_pad[0]/2, cam_pad_pos[1] - cam_pad[1]/2, out_h + lid_t - 1]) cube([cam_pad[0], cam_pad[1], 25]);   // webcam (approx.)
 }
@@ -195,7 +196,7 @@ module optics(e=0) {
 // The sandwich's bottom face is horizontal at cam_z - blk_w/2; each half has an M3 pilot
 // in it, at the middle of the half. The brace screws to the front wall (2x M3 + nuts inside)
 // and to those two pilots through slots.
-gz_c     = 14;     // grating centre above the wall (grating_holder zg)
+gz_c     = 16;     // grating centre above the wall (grating_holder zg)
 tel_off  = 18;     // grating centre -> sandwich face (grating_holder tel_len)
 brace_w  = 30;
 brace_t  = 8;      // stays under the grating holder (which starts 10 mm up)

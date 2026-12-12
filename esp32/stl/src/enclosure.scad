@@ -91,7 +91,7 @@ base_holes = [[-15,-15], [15,-15], [-15,15], [15,15]];   // M3, around the box c
 base_hole_centre = [cam_x, out_d/2];
 // centre hole for a 6 mm (OD) heat-set insert, to mount the box on the motor adapter
 insert_d     = 6.0;   // hole diameter for the insert (check your insert's datasheet)
-insert_depth = 8.0;   // from the bottom face; the boss stays under the boards above it
+insert_depth = 7.0;   // from the bottom face; boss top (depth + 1.5) must stay under the boards at 9 mm
 insert_boss  = 12;
 
 module rounded_box(size, r) {

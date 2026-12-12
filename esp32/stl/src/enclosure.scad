@@ -50,11 +50,11 @@ eth_y     = 45.82;           // RJ45 centre, board y (drawing)
 usbc_x    = [10, 26];        // USB-C centres, board x (PWR/UART and USB; scaled from the photo, CHECK)
 m25_pilot = 2.2;
 
-/* ---- buck converter: LM2596 module, 45 x 23 mm, ~14 mm tall, 2 diagonal M3 holes ----
-   Holes scaled from Joe's photos: about 30 x 16.6 mm apart, near OUT- and IN+.
-   Standoffs for both diagonals, so the board fits either way round. */
-buck_size  = [45, 23];
-buck_holes = [[7.9, 19.6], [37.9, 3.0], [7.9, 3.0], [37.9, 19.6]];
+/* ---- buck converter: LM2596 module, 43.5 x 20.5 mm, ~14 mm tall (Joe's CAD drawing) ----
+   Two 3.2 mm holes on a diagonal 34 mm apart, 6.62 mm in from the short edges and 2.5 mm
+   in from the long edges. Standoffs for both diagonals, so the board fits either way round. */
+buck_size  = [43.5, 20.5];
+buck_holes = [[6.62, 18.0], [36.88, 2.5], [6.62, 2.5], [36.88, 18.0]];
 buck_pos   = [4, 16];
 
 /* ---- stepper driver board (generic; set to your board) ---- */

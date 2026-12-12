@@ -53,15 +53,19 @@ m25_pilot = 2.2;
 /* ---- buck converter: LM2596 module, 43.5 x 20.5 mm, ~14 mm tall (Joe's CAD drawing) ----
    Two 3.2 mm holes on a diagonal 34 mm apart, 6.62 mm in from the short edges and 2.5 mm
    in from the long edges. Standoffs for both diagonals, so the board fits either way round. */
-buck_size  = [43.5, 20.5];
-buck_holes = [[6.62, 18.0], [36.88, 2.5], [6.62, 2.5], [36.88, 18.0]];
-buck_pos   = [4, 16];
+// Stood lengthwise along Y (front to back) at the front left.
+buck_size  = [20.5, 43.5];
+buck_holes = [[18.0, 6.62], [2.5, 36.88], [2.5, 6.62], [18.0, 36.88]];
+buck_pos   = [4, 15];
 
-/* ---- stepper driver board (generic; set to your board) ---- */
-drv_size  = [40, 30];
-drv_holes = [[3,3], [37,3], [3,27], [37,27]];
-drv_pos   = [in_w - 40 - 6, 16];
-board_standoff = 5;
+/* ---- motor driver + switch board (Joe's drawing): about 70.2 x 50 mm, ~35 mm tall ----
+   Four 3.2 mm holes on a 66.2 x 46.76 mm rectangle. Front right, between the camera
+   board and the ESP32. */
+drv_size  = [70.2, 50];
+drv_holes = [ for (x=[2, 2 + 66.2], y=[1.62, 1.62 + 46.76]) [x, y] ];
+drv_h     = 35;
+drv_pos   = [in_w - 70.2 - 2, 13];
+board_standoff = 6;
 
 /* ---- wall cutouts: [wall, centre along wall, centre height, width, height] ----
    wall: "back", "left", "right". Heights from the box bottom. */
@@ -175,7 +179,7 @@ module boards() {
     color("silver") translate([wall + esp_pos[0] + esp_size[0] - 19, wall + esp_pos[1] + eth_y - 8, esp_top]) cube([21.5, 16, 13.5]);   // RJ45
     for (x=usbc_x) color("silver") translate([wall + esp_pos[0] + x - 4.5, wall + esp_pos[1] + esp_size[1] - 6.5, esp_top]) cube([9, 7.5, 3.2]);   // USB-C
     color("blue", 0.8)  translate([wall + buck_pos[0], wall + buck_pos[1], floor_t + board_standoff]) cube([buck_size[0], buck_size[1], 14]);
-    color("red", 0.8)   translate([wall + drv_pos[0], wall + drv_pos[1], floor_t + board_standoff]) cube([drv_size[0], drv_size[1], 14]);
+    color("red", 0.8)   translate([wall + drv_pos[0], wall + drv_pos[1], floor_t + board_standoff]) cube([drv_size[0], drv_size[1], drv_h]);
     // camera board, 8 mm standoffs behind the wall's outer face
     color("purple", 0.8) translate([cam_x - cam_board/2, 8, cam_z - cam_board/2]) cube([cam_board, 1.6, cam_board]);
     color("black") translate([cam_x - 7, 1, cam_z - 7]) cube([14, 7, 14]);   // M12 holder

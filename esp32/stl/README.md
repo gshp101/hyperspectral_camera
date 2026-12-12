@@ -53,5 +53,5 @@ objective lens (S-mount) → slit → collimator lens (S-mount) → GT13-03 grat
 - **Motor driver + switch board**: about 70 x 50 mm and 35 mm tall, with four 3.2 mm holes on a 66.2 x 46.76 mm rectangle (from Joe's drawing). It sits on 6 mm standoffs at the front right, between the camera board and the ESP32. The buck converter now stands lengthwise at the front left. The camera cable runs over the driver board to the ESP32.
 - **OV9281 board**: M2 holes on the corners of a 28.5 mm square (`cam_hole_sq` in `grating_holder.scad`), on 8 mm M2 standoffs, lens assumed centred in the square. The front-wall opening is 34 mm square so the standoffs pass through.
 - Left wall: 8 mm holes for a 5.5 x 2.1 mm panel DC jack and the motor cable.
-- Underneath: 4x M3 pilots on a 30 mm square for mounting to the scan motor.
+- Underneath, at the box centre: a 6 mm hole, 7 mm deep, for a heat-set insert to mount the box on the motor adapter (`insert_d`, `insert_depth`), plus 4x M3 pilots on a 30 mm square around it.
 - The lid's corner posts hang from the top (45° taper, prints without supports) so the board's corners fit under them.

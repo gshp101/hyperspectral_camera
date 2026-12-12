@@ -89,6 +89,10 @@ vent_rects   = [[3, 14, 28, 26], [84, 14, 24, 34], [32, 70, 60, 40]];   // [x, y
 /* ---- mounting holes under the box ---- */
 base_holes = [[-15,-15], [15,-15], [-15,15], [15,15]];   // M3, around the box centre
 base_hole_centre = [cam_x, out_d/2];
+// centre hole for a 6 mm (OD) heat-set insert, to mount the box on the motor adapter
+insert_d     = 6.0;   // hole diameter for the insert (check your insert's datasheet)
+insert_depth = 8.0;   // from the bottom face; the boss stays under the boards above it
+insert_boss  = 12;
 
 module rounded_box(size, r) {
     hull() for (x=[r, size[0]-r], y=[r, size[1]-r]) translate([x,y,0]) cylinder(r=r, h=size[2], $fn=32);
@@ -124,6 +128,8 @@ module box() {
             // bosses under the base mounting holes
             for (p=base_holes) translate([base_hole_centre[0]+p[0], base_hole_centre[1]+p[1], 0])
                 cylinder(d=8, h=floor_t + 4, $fn=32);
+            translate([base_hole_centre[0], base_hole_centre[1], 0])
+                cylinder(d=insert_boss, h=insert_depth + 1.5, $fn=48);   // 1.5 mm of floor above the insert
         }
         // lid screw pilots
         for (x=[wall + corner_post/2, out_w - wall - corner_post/2], y=[wall + corner_post/2, out_d - wall - corner_post/2])
@@ -139,6 +145,11 @@ module box() {
         // base mounting holes (M3 pilots from below)
         for (p=base_holes) translate([base_hole_centre[0]+p[0], base_hole_centre[1]+p[1], -eps])
             cylinder(d=m3_pilot, h=floor_t + 3, $fn=24);
+        // 6 mm insert hole from below, with a small lead-in chamfer
+        translate([base_hole_centre[0], base_hole_centre[1], -eps]) {
+            cylinder(d=insert_d, h=insert_depth, $fn=48);
+            cylinder(d1=insert_d + 1, d2=insert_d, h=0.5, $fn=48);
+        }
     }
 }
 

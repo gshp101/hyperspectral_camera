@@ -12,18 +12,33 @@ Use 0.1–0.15 mm layers for the slit parts and the lens threads.
 
 ## Light path
 
-objective lens (S-mount) → slit → collimator lens (S-mount) → GT13-03 grating → OV9281 lens → sensor
+objective lens (S-mount) → slit → collimator lens (S-mount) → grating → OV9281 lens → sensor
+
+## Two sizes of slit and grating, same parts
+
+One slit block, one grating holder and one enclosure take both sizes. Only the slit carrier
+changes, and the small grating sits in an adapter frame:
+
+| | Small | Large |
+|---|---|---|
+| Slit | 12.7 mm unmounted foil, 50 µm: `slit_carrier_foil_*.stl` | 25.4 mm mounted slit, 2.5 mm thick: `slit_carrier_disk_*.stl` |
+| Grating | 12.7 x 12.7 x 3 mm (Thorlabs GT13-03) in `grating_adapter_12mm.stl` | 25 x 25 x 3 mm, straight into the pocket |
+
+Both carriers have the same outside (31 x 4.8 mm, handle marked F or D), so you swap slits by
+sliding one carrier out and the other in. The adapter frame has the same outside and
+thickness as the 25 mm grating, so you swap gratings by opening the grating holder.
 
 ## Parts
 
 | File | Qty | What it is |
 |---|---|---|
-| `slit_half_block.stl` | 2 | Two identical halves bolted face to face. Each has an M12x0.5 thread for an S-mount lens and half of the slit carrier channel. |
-| `slit_carrier_base.stl` | 1 | Slide-in slit carrier. The 12.7 mm foil disk drops into its 0.3 mm pocket. |
-| `slit_carrier_cap.stl` | 1 | Clamps only the foil's outer rim (0.28 mm ring). 2x M2x6 into the base, in the handle. |
-| `grating_camera_half.stl` | 1 | Bolts to the outside of the enclosure's front wall. Holds the grating in a tilted pocket; the OV9281 board hangs on M2 standoffs from its back. |
+| `slit_half_block.stl` | 2 | Two identical halves bolted face to face. Each has an M12x0.5 thread for an S-mount lens and half of the carrier channel. |
+| `slit_carrier_foil_base.stl` + `_cap.stl` | 1 each | Carrier for the 12.7 mm foil. The foil drops into a 0.3 mm pocket; the cap's 0.28 mm ring clamps only its rim. 2x M2x6 in the handle. |
+| `slit_carrier_disk_base.stl` + `_cap.stl` | 1 each | Carrier for the 25.4 mm mounted slit. The disk sits in a 2.4 mm pocket (0.1 mm proud) and the flat cap clamps it. Turn the disk so the slit lines up with the window before tightening. |
+| `grating_camera_half.stl` | 1 | Bolts to the outside of the enclosure's front wall. The OV9281 board screws flat onto its back face (4x M2), with its lens holder in a 26 mm square opening that leaves 25 mm clear in front of the board. Holds the grating in a tilted pocket. |
 | `grating_telescope_half.stl` | 1 | Screws over the camera half (4x M3) and clamps the grating. The slit block bolts to its front, turned by the diffraction angle. |
-| `enclosure_box.stl` | 1 | Box for the ESP32-P4 board, buck converter and stepper driver. |
+| `grating_adapter_12mm.stl` | 1 | Frame that holds the 12.7 mm grating in the 25 mm pocket. Four crush ribs grip it; add a dab of glue at a corner if it's loose. |
+| `enclosure_box.stl` | 1 | Box for the ESP32-P4 board, buck converter and motor driver board. |
 | `enclosure_lid.stl` | 1 | Lid with vents and a 1 mm recess the webcam is glued into, plus a cable hole. Printed top face down. |
 | `enclosure_brace.stl` | 1 | Holds the telescope rigidly: screws to the front wall (2x M3 + nuts inside) and to the bottom of both slit block halves (2x M3 through slots). |
 
@@ -32,26 +47,28 @@ objective lens (S-mount) → slit → collimator lens (S-mount) → GT13-03 grat
 ## Slit block
 
 - Slit runs vertically. The carrier slides in sideways and is pushed against the closed end of the channel, which sets the slit's position across the dispersion. Sideways play only moves it along the slit, so reinserting it keeps the wavelength calibration (check it anyway).
-- 4x M3x25 bolts: heads in the hex pockets of the objective half, through both halves, into the telescope half. Other screws: telescope half to camera half 4x M3x10; camera half to wall 4x M3x8 from inside; camera board 4x M2 standoffs, 8 mm. Don't over-tighten; the carrier must still slide.
+- 4x M3x30 bolts: heads in the hex pockets of the objective half, through both halves, into the telescope half. Other screws: telescope half to camera half 4x M3x10; camera half to wall 4x M3x8 from inside; camera board 4x M2x6. Don't over-tighten; the carrier must still slide.
 - Focus each lens by screwing it in or out, then lock it with an M12x0.5 lock nut.
-- Printed threads work at 0.1 mm layers. For a cleaner thread, set `tapped = true` in `common.scad` and cut it with an M12x0.5 tap.
+- The printed thread has 0.5 mm of clearance and an 11 mm bore behind it. If a lens is still tight, raise `thread_clear` in `common.scad`, or set `tapped = true` and cut the thread with an M12x0.5 tap.
 
-![slit sandwich](images/slit_sandwich.png)
+![foil carrier](images/slit_sandwich.png)
+![mounted slit carrier](images/slit_sandwich_disk.png)
 
 ## Grating holder
 
-- Default grating: Thorlabs GT13-03 (300 l/mm, 17.5° blaze, 12.7 x 12.7 x 3 mm), tilted 10° to keep reflections off the slit.
-- The telescope arm is turned so the camera axis follows 550 nm in first order (about 9.8° with these values). Change `centre_nm`, `grating_tilt` or `order_side` in `common.scad`.
-- The grating sits on four small crush bumps in the pocket; the telescope half presses only its border. Put the grooved side toward the camera.
+- The grating is tilted 10° to keep reflections off the slit.
+- The telescope arm is turned so the camera axis follows 550 nm in first order (about 9.8° for 300 l/mm). Change `centre_nm`, `lines_per_mm`, `grating_tilt` or `order_side` in `common.scad`.
+- The grating (or the adapter) sits on four small crush bumps in the pocket; the telescope half presses only its border. Put the grooved side toward the camera.
+- Mount the OV9281 with its cable connector at the top, so the cable runs back over the driver board to the ESP32.
 
 ## Enclosure
 
 ![inside](images/enclosure_open.png)
 
-- **ESP32-P4 DEV-KIT** (85 x 56 mm, M2.5 holes 58 x 49 mm, from Waveshare's drawing) sits in the back-right corner on 6 mm standoffs. The GPIO header faces the front, the USB-A and Ethernet edge is against the right wall and the USB-C edge is against the back wall. The right wall has openings for the two stacked USB-A ports (centres 8.95 and 26.95 mm from the header edge) and the RJ45 jack (45.82 mm). The back wall has openings for the two USB-C ports. Their positions (10 and 26 mm from the board's left edge) are scaled from a photo, so check them.
+- **ESP32-P4 DEV-KIT** (85 x 56 mm, M2.5 holes 58 x 49 mm, from Waveshare's drawing) sits in the back-right corner on 6 mm standoffs. The GPIO header faces the front, the USB-A and Ethernet edge is 3 mm from the right wall (so the ports clear it when you drop the board in) and the USB-C edge is 2 mm from the back wall. The right wall has one open window (57 x 19.5 mm) for both USB-A stacks and the RJ45, and the back wall has one 42 x 11 mm window for both USB-C ports, so you can reprogram it with the lid on.
 - **Buck converter**: LM2596 module, 43.5 x 20.5 mm, on 6 mm standoffs at the front left. It has two 3.2 mm holes on a diagonal 34 mm apart, 6.62 mm from the short edges and 2.5 mm from the long edges, from Joe's CAD drawing. There are standoffs for both diagonals, so it fits either way round.
-- **Motor driver + switch board**: about 70 x 50 mm and 35 mm tall, with four 3.2 mm holes on a 66.2 x 46.76 mm rectangle (from Joe's drawing). It sits on 6 mm standoffs at the front right, between the camera board and the ESP32. The buck converter now stands lengthwise at the front left. The camera cable runs over the driver board to the ESP32.
-- **OV9281 board**: M2 holes on the corners of a 28.5 mm square (`cam_hole_sq` in `grating_holder.scad`), on 8 mm M2 standoffs, lens assumed centred in the square. The front-wall opening is 34 mm square so the standoffs pass through.
+- **Motor driver + switch board**: about 70 x 50 mm and 35 mm tall, with four 3.2 mm holes on a 66.2 x 46.76 mm rectangle (from Joe's drawing). It sits on 6 mm standoffs at the front right, about 13 mm in front of the ESP32. The buck converter stands lengthwise at the front left. The camera cable runs over the driver board to the ESP32.
+- **OV9281 board**: M2 holes on the corners of a 28.5 mm square (`cam_hole_sq` in `grating_holder.scad`), lens assumed centred in the square. The board sits in a 36 mm square opening in the front wall, screwed flat against the camera half.
 - Left wall: 8 mm holes for a 5.5 x 2.1 mm panel DC jack and the motor cable.
 - Underneath, at the box centre: a 6 mm hole, 7 mm deep, for a heat-set insert to mount the box on the motor adapter (`insert_d`, `insert_depth`), plus 4x M3 pilots on a 30 mm square around it.
-- The lid's corner posts hang from the top (45° taper, prints without supports) so the board's corners fit under them.
+- The box is 70 mm tall with the lid. The lid's corner posts hang from the top (45° taper, prints without supports) so the board's corners fit under them.

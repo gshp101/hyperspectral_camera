@@ -19,8 +19,8 @@ part = "assembly";   // box | lid | brace | assembly | exploded | open (no lid)
 wall  = 3;
 floor_t = 3;
 in_w  = 112;   // inside X
-in_d  = 122;   // inside Y (front wall at Y=0)
-in_h  = 58;    // inside Z
+in_d  = 127;   // inside Y (front wall at Y=0)
+in_h  = 64;    // inside Z
 corner_post = 9;
 lid_t = 3;
 
@@ -30,8 +30,8 @@ out_h = in_h + floor_t;
 
 /* ---- camera position on the front wall ---- */
 cam_x = out_w/2;          // optical axis, from the box's left outer face
-cam_z = floor_t + 32;     // optical axis, from the bottom
-cam_open = 34;            // square opening: passes the M2 standoffs on the 28.5 mm square
+cam_z = floor_t + 37;     // optical axis, from the bottom
+cam_open = 36;            // square opening: the OV9281 board sits in it, flush on the camera half
 wall_screws = [[21.5,0], [-21.5,0], [0,21.5], [0,-21.5]];
 cam_board = 32;           // OV9281 board outline, for the preview only (CHECK)
 
@@ -41,8 +41,8 @@ cam_board = 32;           // OV9281 board outline, for the preview only (CHECK)
    board y = from the header edge toward the USB-C edge. */
 esp_size  = [85, 56];
 esp_holes = [[3.5,3.5], [61.5,3.5], [3.5,52.5], [61.5,52.5]];
-esp_gap   = 1.5;                                          // board edge -> right and back walls
-esp_pos   = [in_w - 85 - esp_gap, in_d - 56 - esp_gap];   // board corner, inside coordinates
+esp_gap   = [3, 2];   // board edge -> right wall (ports stay clear of it), -> back wall
+esp_pos   = [in_w - 85 - esp_gap[0], in_d - 56 - esp_gap[1]];   // board corner, inside coordinates
 esp_standoff = 6;
 esp_top   = floor_t + esp_standoff + 1.6;                 // top of the PCB, from the box bottom
 usba_y    = [8.95, 26.95];   // stacked USB-A centres, board y (drawing)
@@ -56,7 +56,7 @@ m25_pilot = 2.2;
 // Stood lengthwise along Y (front to back) at the front left.
 buck_size  = [20.5, 43.5];
 buck_holes = [[18.0, 6.62], [2.5, 36.88], [2.5, 6.62], [18.0, 36.88]];
-buck_pos   = [4, 15];
+buck_pos   = [4, 6];
 
 /* ---- motor driver + switch board (Joe's drawing): about 70.2 x 50 mm, ~35 mm tall ----
    Four 3.2 mm holes on a 66.2 x 46.76 mm rectangle. Front right, between the camera
@@ -64,17 +64,18 @@ buck_pos   = [4, 15];
 drv_size  = [70.2, 50];
 drv_holes = [ for (x=[2, 2 + 66.2], y=[1.62, 1.62 + 46.76]) [x, y] ];
 drv_h     = 35;
-drv_pos   = [in_w - 70.2 - 2, 13];
+drv_pos   = [in_w - 70.2 - 2, 6];   // leaves ~13 mm to the ESP32
 board_standoff = 6;
 
 /* ---- wall cutouts: [wall, centre along wall, centre height, width, height] ----
    wall: "back", "left", "right". Heights from the box bottom. */
 // Right and left walls run along Y; back wall runs along X (all measured inside).
-cutouts = concat(
-    [ for (y=usba_y) ["right", esp_pos[1] + y, esp_top + 8, 16, 17] ],      // 2x stacked USB-A
-    [ ["right", esp_pos[1] + eth_y, esp_top + 7.5, 17.5, 15] ],             // Ethernet
-    [ for (x=usbc_x) ["back", esp_pos[0] + x, esp_top + 1.6, 13, 8] ]       // USB-C, room for the plug
-);
+// One open window for all the right-edge ports (no ribs between them), and one wide window
+// for both USB-C ports, so small differences in port position don't matter.
+cutouts = [
+    ["right", esp_pos[1] + 27.5, esp_top + 8.25, 57, 19.5],   // 2x stacked USB-A + RJ45
+    ["back",  esp_pos[0] + 20,   esp_top + 3.5,  42, 11],     // USB-C (PWR/UART and USB)
+];
 round_holes = [   // [wall, centre along wall, height, diameter]
     ["left", 90,  floor_t + 22, 8.0],   // 5.5 x 2.1 mm panel DC jack (motor supply)
     ["left", 108, floor_t + 22, 8.0],   // motor cable
@@ -192,8 +193,7 @@ module boards() {
     color("blue", 0.8)  translate([wall + buck_pos[0], wall + buck_pos[1], floor_t + board_standoff]) cube([buck_size[0], buck_size[1], 14]);
     color("red", 0.8)   translate([wall + drv_pos[0], wall + drv_pos[1], floor_t + board_standoff]) cube([drv_size[0], drv_size[1], drv_h]);
     // camera board, 8 mm standoffs behind the wall's outer face
-    color("purple", 0.8) translate([cam_x - cam_board/2, 8, cam_z - cam_board/2]) cube([cam_board, 1.6, cam_board]);
-    color("black") translate([cam_x - 7, 1, cam_z - 7]) cube([14, 7, 14]);   // M12 holder
+    color("purple", 0.8) translate([cam_x - cam_board/2, 0, cam_z - cam_board/2]) cube([cam_board, 1.6, cam_board]);   // flush on the camera half
     color("gray") translate([cam_pad_pos[0] - cam_pad[0]/2, cam_pad_pos[1] - cam_pad[1]/2, out_h + lid_t - 1]) cube([cam_pad[0], cam_pad[1], 25]);   // webcam (approx.)
 }
 
@@ -211,10 +211,10 @@ module optics(e=0) {
 // The sandwich's bottom face is horizontal at cam_z - blk_w/2; each half has an M3 pilot
 // in it, at the middle of the half. The brace screws to the front wall (2x M3 + nuts inside)
 // and to those two pilots through slots.
-gz_c     = 16;     // grating centre above the wall (grating_holder zg)
-tel_off  = 18;     // grating centre -> sandwich face (grating_holder tel_len)
+gz_c     = zg;       // grating centre above the wall
+tel_off  = tel_len;  // grating centre -> slit block face
 brace_w  = 30;
-brace_t  = 8;      // stays under the grating holder (which starts 10 mm up)
+brace_t  = 8;      // stays under the grating holder
 sand_bot = cam_z - blk_w/2;
 function tel_pt(d) = [cam_x + sin(dev)*d, -(gz_c + cos(dev)*d)];
 brace_holes = [tel_pt(tel_off + blk_t/2), tel_pt(tel_off + 1.5*blk_t)];
@@ -222,7 +222,7 @@ module brace() {
     difference() {
         union() {
             // flange against the front wall, under the camera half
-            translate([cam_x - 20, -4, 0]) cube([40, 4, cam_z - 25 - 0.5]);
+            translate([cam_x - 20, -4, 0]) cube([40, 4, cam_z - gh_w/2 - 0.5]);
             // floor arm out to beyond the sandwich
             hull() {
                 translate([cam_x - brace_w/2, -4, 0]) cube([brace_w, 4, brace_t]);

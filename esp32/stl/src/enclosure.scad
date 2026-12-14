@@ -19,7 +19,7 @@ part = "assembly";   // box | lid | brace | assembly | exploded | open (no lid)
 wall  = 3;
 floor_t = 3;
 in_w  = 112;   // inside X
-in_d  = 127;   // inside Y (front wall at Y=0)
+in_d  = 131;   // inside Y (front wall at Y=0)
 in_h  = 64;    // inside Z
 corner_post = 9;
 lid_t = 3;
@@ -36,18 +36,19 @@ wall_screws = [[21.5,0], [-21.5,0], [0,21.5], [0,-21.5]];
 cam_board = 32;           // OV9281 board outline, for the preview only (CHECK)
 
 /* ---- Waveshare ESP32-P4 DEV-KIT: 85 x 56 mm, holes 58 x 49 mm (Waveshare drawing) ----
-   Board lies with its GPIO header toward the front, USB-A + Ethernet edge against the right
-   wall and the USB-C edge against the back wall. Board x = along the header from the left,
-   board y = from the header edge toward the USB-C edge. */
+   Seen from above, components up, the drawing is turned 180 degrees: GPIO header toward
+   the front, USB-A + Ethernet edge against the LEFT wall, USB-C edge against the back wall.
+   Here board x runs from the left (USB-A) edge, board y from the header edge toward the
+   USB-C edge; drawing x (from the left edge in Waveshare's view) becomes 85 - x. */
 esp_size  = [85, 56];
-esp_holes = [[3.5,3.5], [61.5,3.5], [3.5,52.5], [61.5,52.5]];
-esp_gap   = [3, 2];   // board edge -> right wall (ports stay clear of it), -> back wall
-esp_pos   = [in_w - 85 - esp_gap[0], in_d - 56 - esp_gap[1]];   // board corner, inside coordinates
+esp_holes = [[85-3.5,3.5], [85-61.5,3.5], [85-3.5,52.5], [85-61.5,52.5]];
+esp_gap   = [3, 2];   // board edge -> left wall (ports stay clear of it), -> back wall
+esp_pos   = [esp_gap[0], in_d - 56 - esp_gap[1]];   // board corner, inside coordinates
 esp_standoff = 6;
 esp_top   = floor_t + esp_standoff + 1.6;                 // top of the PCB, from the box bottom
 usba_y    = [8.95, 26.95];   // stacked USB-A centres, board y (drawing)
 eth_y     = 45.82;           // RJ45 centre, board y (drawing)
-usbc_x    = [10, 26];        // USB-C centres, board x (PWR/UART and USB; scaled from the photo, CHECK)
+usbc_x    = [85-10, 85-26];  // USB-C centres, board x (drawing 10 and 26 mm from its left edge; scaled from the photo)
 m25_pilot = 2.2;
 
 /* ---- buck converter: LM2596 module, 43.5 x 20.5 mm, ~14 mm tall (Joe's CAD drawing) ----
@@ -60,25 +61,25 @@ buck_pos   = [4, 6];
 
 /* ---- motor driver + switch board (Joe's drawing): about 70.2 x 50 mm, ~35 mm tall ----
    Four 3.2 mm holes on a 66.2 x 46.76 mm rectangle. Front right, between the camera
-   board and the ESP32. */
+   board and the ESP32, clear of the front-right lid post. */
 drv_size  = [70.2, 50];
 drv_holes = [ for (x=[2, 2 + 66.2], y=[1.62, 1.62 + 46.76]) [x, y] ];
 drv_h     = 35;
-drv_pos   = [in_w - 70.2 - 2, 6];   // leaves ~13 mm to the ESP32
-board_standoff = 6;
+drv_pos   = [in_w - 70.2 - 2, 9.5];   // leaves ~13 mm to the ESP32
+board_standoff = 18;   // tall posts: both boards have parts soldered on the bottom
 
 /* ---- wall cutouts: [wall, centre along wall, centre height, width, height] ----
    wall: "back", "left", "right". Heights from the box bottom. */
 // Right and left walls run along Y; back wall runs along X (all measured inside).
-// One open window for all the right-edge ports (no ribs between them), and one wide window
+// One open window for all the USB-A/RJ45 ports (no ribs between them), and one wide window
 // for both USB-C ports, so small differences in port position don't matter.
 cutouts = [
-    ["right", esp_pos[1] + 27.5, esp_top + 8.25, 57, 19.5],   // 2x stacked USB-A + RJ45
-    ["back",  esp_pos[0] + 20,   esp_top + 3.5,  42, 11],     // USB-C (PWR/UART and USB)
+    ["left", esp_pos[1] + 27.5, esp_top + 8.25, 57, 19.5],    // 2x stacked USB-A + RJ45
+    ["back", esp_pos[0] + 67,   esp_top + 3.5,  42, 11],      // USB-C (PWR/UART and USB)
 ];
 round_holes = [   // [wall, centre along wall, height, diameter]
-    ["left", 90,  floor_t + 22, 8.0],   // 5.5 x 2.1 mm panel DC jack (motor supply)
-    ["left", 108, floor_t + 22, 8.0],   // motor cable
+    ["right", 95,  floor_t + 22, 8.0],   // 5.5 x 2.1 mm panel DC jack (motor supply)
+    ["right", 113, floor_t + 22, 8.0],   // motor cable
 ];
 
 /* ---- webcam pad on the lid ---- */
@@ -101,7 +102,13 @@ module rounded_box(size, r) {
 
 module standoffs(pos, holes, h, pilot) {
     for (p=holes) translate([wall + pos[0] + p[0], wall + pos[1] + p[1], floor_t - eps])
-        difference() { cylinder(d=6, h=h+eps, $fn=32); cylinder(d=pilot, h=h+1, $fn=24); }
+        difference() {
+            union() {
+                cylinder(d=7, h=h+eps, $fn=32);
+                cylinder(d1=11, d2=7, h=min(4, h), $fn=32);   // wider foot for tall posts
+            }
+            translate([0,0,h-8]) cylinder(d=pilot, h=9, $fn=24);
+        }
 }
 
 module box() {
@@ -187,12 +194,11 @@ module lid() {   // modelled in place: bottom face at z = out_h
 // boards as plain blocks, for checking the fit
 module boards() {
     color("green", 0.8) translate([wall + esp_pos[0], wall + esp_pos[1], floor_t + esp_standoff]) cube([esp_size[0], esp_size[1], 1.6]);
-    for (y=usba_y) color("silver") translate([wall + esp_pos[0] + esp_size[0] - 15, wall + esp_pos[1] + y - 7.25, esp_top]) cube([17.5, 14.5, 15.6]);   // USB-A stacks
-    color("silver") translate([wall + esp_pos[0] + esp_size[0] - 19, wall + esp_pos[1] + eth_y - 8, esp_top]) cube([21.5, 16, 13.5]);   // RJ45
+    for (y=usba_y) color("silver") translate([wall + esp_pos[0] - 2.5, wall + esp_pos[1] + y - 7.25, esp_top]) cube([17.5, 14.5, 15.6]);   // USB-A stacks
+    color("silver") translate([wall + esp_pos[0] - 2.5, wall + esp_pos[1] + eth_y - 8, esp_top]) cube([21.5, 16, 13.5]);   // RJ45
     for (x=usbc_x) color("silver") translate([wall + esp_pos[0] + x - 4.5, wall + esp_pos[1] + esp_size[1] - 6.5, esp_top]) cube([9, 7.5, 3.2]);   // USB-C
     color("blue", 0.8)  translate([wall + buck_pos[0], wall + buck_pos[1], floor_t + board_standoff]) cube([buck_size[0], buck_size[1], 14]);
     color("red", 0.8)   translate([wall + drv_pos[0], wall + drv_pos[1], floor_t + board_standoff]) cube([drv_size[0], drv_size[1], drv_h]);
-    // camera board, 8 mm standoffs behind the wall's outer face
     color("purple", 0.8) translate([cam_x - cam_board/2, 0, cam_z - cam_board/2]) cube([cam_board, 1.6, cam_board]);   // flush on the camera half
     color("gray") translate([cam_pad_pos[0] - cam_pad[0]/2, cam_pad_pos[1] - cam_pad[1]/2, out_h + lid_t - 1]) cube([cam_pad[0], cam_pad[1], 25]);   // webcam (approx.)
 }

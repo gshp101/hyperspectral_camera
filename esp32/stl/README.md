@@ -69,6 +69,6 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 - **Buck converter**: LM2596 module, 43.5 x 20.5 mm, on 18 mm posts at the front left. It has two 3.2 mm holes on a diagonal 34 mm apart, 6.62 mm from the short edges and 2.5 mm from the long edges, from Joe's CAD drawing. There are standoffs for both diagonals, so it fits either way round.
 - **Motor driver + switch board**: about 70 x 50 mm and 35 mm tall, with four 3.2 mm holes on a 66.2 x 46.76 mm rectangle (from Joe's drawing). It sits on 18 mm posts (parts are soldered on its underside) at the front right, about 13 mm in front of the ESP32. The buck converter stands lengthwise at the front left, also on 18 mm posts. The camera cable runs over the driver board to the ESP32.
 - **OV9281 board**: M2 holes on the corners of a 28.5 mm square (`cam_hole_sq` in `grating_holder.scad`), lens assumed centred in the square. The board sits in a 36 mm square opening in the front wall, screwed flat against the camera half.
-- Right wall (back half): 8 mm holes for a 5.5 x 2.1 mm panel DC jack and the motor cable.
+- Right wall (back half): one 40 x 20 mm port for the power and motor wires.
 - Underneath, at the box centre: a 6 mm hole, 7 mm deep, for a heat-set insert to mount the box on the motor adapter (`insert_d`, `insert_depth`), plus 4x M3 pilots on a 30 mm square around it.
 - The box is 70 mm tall with the lid. The lid's corner posts hang from the top (45° taper, prints without supports) so the board's corners fit under them.

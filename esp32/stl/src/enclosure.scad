@@ -76,11 +76,9 @@ board_standoff = 18;   // tall posts: both boards have parts soldered on the bot
 cutouts = [
     ["left", esp_pos[1] + 27.5, esp_top + 8.25, 57, 19.5],    // 2x stacked USB-A + RJ45
     ["back", esp_pos[0] + 67,   esp_top + 3.5,  42, 11],      // USB-C (PWR/UART and USB)
+    ["right", 100, floor_t + 22, 40, 20],                    // power + motor wires (one 4 x 2 cm port)
 ];
-round_holes = [   // [wall, centre along wall, height, diameter]
-    ["right", 95,  floor_t + 22, 8.0],   // 5.5 x 2.1 mm panel DC jack (motor supply)
-    ["right", 113, floor_t + 22, 8.0],   // motor cable
-];
+round_holes = [];   // [wall, centre along wall, height, diameter]
 
 /* ---- webcam pad on the lid ---- */
 cam_pad      = [45, 32];   // webcam footprint

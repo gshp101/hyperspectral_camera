@@ -5,6 +5,7 @@
 //
 //   box   print open side up
 //   lid   print flat; 4x M3 screws into the corner posts
+//   battery  holder for two 9V batteries, print base down; 4x M3x6 up through the lid
 // Export one part:  openscad -D 'part="box"' -o enclosure_box.stl enclosure.scad
 //
 // CHECK the board positions and port cutouts against your parts before printing.
@@ -14,7 +15,7 @@ include <common.scad>
 use <grating_holder.scad>
 use <slit_sandwich.scad>
 
-part = "assembly";   // box | lid | brace | assembly | exploded | open (no lid)
+part = "assembly";   // box | lid | brace | battery | assembly | exploded | open (no lid)
 
 wall  = 3;
 floor_t = 3;
@@ -84,7 +85,24 @@ round_holes = [];   // [wall, centre along wall, height, diameter]
 cam_pad      = [45, 32];   // webcam footprint
 cam_pad_pos  = [out_w/2, 26];   // centre, from the box's front-left corner, above the optics
 cam_cable_d  = 10;
-vent_rects   = [[3, 14, 28, 26], [84, 14, 24, 34], [32, 70, 60, 40]];   // [x, y, w, d] inside: buck/driver, front right, over the ESP32
+vent_rects   = [[3, 14, 28, 26], [84, 14, 24, 34], [3, 70, 40, 40]];   // [x, y, w, d] inside: buck/driver, front right, over the ESP32 (left of the battery holder)
+
+/* ---- battery holder on the lid: two 9V blocks lying flat, terminals toward the back ----
+   Each battery snaps in under small lips on its side and front walls. To change one: pull
+   off the snap clip, lift the terminal end (the back wall there is low) and roll it out.
+   9V block: 48.5 x 26.5 x 17.5 mm, terminals included. */
+bat          = [26.5, 48.5, 17.5];
+bat_pk       = [bat[0] + 0.5, bat[1] + 0.7];   // pocket
+bat_wall     = 1.8;     // thin, so the side walls flex
+bat_gap      = 5;       // between the two pockets
+bat_base     = 5;       // M3 pilots 4 deep from below
+bat_lip      = 0.9;     // lip overhang over the battery's top edge
+bat_low      = 6;       // height of the terminal-end wall above the pocket floor
+bat_size     = [2*(bat_pk[0] + 2*bat_wall) + bat_gap, bat_pk[1] + 2*bat_wall];
+bat_pos      = [out_w - 4 - bat_size[0], 58];      // holder front-left corner on the lid (outside coords)
+bat_screws   = [[7, 7], [bat_size[0] - 7, 7], [7, bat_size[1] - 7], [bat_size[0] - 7, bat_size[1] - 7]];
+bat_wire_d   = 10;      // hole in the lid for the battery leads, behind the holder
+bat_wire_pos = [bat_pos[0] + bat_size[0]/2, bat_pos[1] + bat_size[1] + 12];
 
 /* ---- mounting holes under the box ---- */
 base_holes = [[-15,-15], [15,-15], [-15,15], [15,15]];   // M3, around the box centre
@@ -186,7 +204,47 @@ module lid() {   // modelled in place: bottom face at z = out_h
         // vents
         for (v=vent_rects) for (i=[0:floor((v[2]-2)/5)])
             translate([wall + v[0] + i*5, wall + v[1], -5]) cube([2, v[3], 10]);
+        // battery holder screws (M3x6 from inside) and the battery lead hole
+        for (p=bat_screws) translate([bat_pos[0] + p[0], bat_pos[1] + p[1], -5]) cylinder(d=m3_clear, h=10, $fn=24);
+        translate([bat_wire_pos[0], bat_wire_pos[1], -5]) cylinder(d=bat_wire_d, h=10);
     }
+}
+
+// battery holder, front-left corner at the origin, base on z = 0
+module battery_holder() {
+    h = bat_base + bat[2] + 0.4;          // lip underside just above the battery
+    difference() {
+        union() {
+            cube([bat_size[0], bat_size[1], bat_base]);
+            for (i=[0,1]) translate([i*(bat_pk[0] + 2*bat_wall + bat_gap), 0, 0]) {
+                // side walls (free at both ends so they flex) with lips
+                for (sx=[0, bat_pk[0] + bat_wall]) translate([sx, 0, 0]) {
+                    translate([0, bat_wall + 1, 0]) cube([bat_wall, bat_pk[1] - 2, h + 1.6]);
+                    lx = sx == 0 ? bat_wall : -bat_lip;
+                    translate([lx, bat_wall + 1, h]) lip(bat_pk[1] - 2, sx == 0);
+                }
+                // front wall, full height with a lip
+                translate([bat_wall + 1, 0, 0]) cube([bat_pk[0] - 2, bat_wall, h + 1.6]);
+                translate([bat_wall + bat_pk[0] - 1, bat_wall, h]) rotate([0, 0, 90]) lip(bat_pk[0] - 2, true);
+                // low wall at the terminal end
+                translate([bat_wall + 1, bat_size[1] - bat_wall, 0]) cube([bat_pk[0] - 2, bat_wall, bat_base + bat_low]);
+            }
+        }
+        for (i=[0,1]) translate([i*(bat_pk[0] + 2*bat_wall + bat_gap) + bat_wall, bat_wall, bat_base])
+            cube([bat_pk[0], bat_pk[1], 40]);
+        for (p=bat_screws) translate([p[0], p[1], -eps]) cylinder(d=m3_pilot, h=4, $fn=24);
+    }
+}
+// lip along +Y, length l; flat underside, sloped top so the battery pushes past it
+module lip(l, inward_pos) {
+    translate([0, l, 0]) rotate([90, 0, 0]) linear_extrude(l) polygon(inward_pos
+        ? [[0, 0], [bat_lip, 0], [0, 1.6]]
+        : [[0, 0], [bat_lip, 0], [bat_lip, 1.6]]);
+}
+module batteries() {
+    for (i=[0,1]) color("gold", 0.9)
+        translate([bat_pos[0] + i*(bat_pk[0] + 2*bat_wall + bat_gap) + bat_wall + 0.25, bat_pos[1] + bat_wall, out_h + lid_t + bat_base])
+            cube(bat);
 }
 
 // boards as plain blocks, for checking the fit
@@ -248,12 +306,15 @@ module brace() {
 
 if (part == "brace") brace();
 if (part == "box") box();
+if (part == "battery") battery_holder();
 if (part == "lid") translate([0, out_d, out_h + lid_t]) rotate([180, 0, 0]) lid();   // printed top face down
 if (part == "open") { color("dimgray") box(); boards(); optics(0); color("darkslategray") brace(); }
 if (part == "assembly" || part == "exploded") {
     e = part == "exploded" ? 1 : 0;
     color("dimgray", 0.9) box();
-    translate([0, 0, e*40]) color("slategray", 0.9) lid();
+    translate([0, 0, e*40]) { color("slategray", 0.9) lid();
+        translate([bat_pos[0], bat_pos[1], out_h + lid_t + e*20]) color("darkslategray") battery_holder();
+        translate([0, 0, e*20]) batteries(); }
     boards();
     optics(e);
     translate([0, -e*10, -e*20]) color("darkslategray") brace();

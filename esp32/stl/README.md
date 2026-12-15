@@ -39,7 +39,8 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 | `grating_telescope_half.stl` | 1 | Screws over the camera half (4x M3) and clamps the grating. The slit block bolts to its front, turned by the diffraction angle. |
 | `grating_adapter_12mm.stl` | 1 | Frame that holds the 12.7 mm grating in the 25 mm pocket. Four crush ribs grip it; add a dab of glue at a corner if it's loose. |
 | `enclosure_box.stl` | 1 | Box for the ESP32-P4 board, buck converter and motor driver board. |
-| `enclosure_lid.stl` | 1 | Lid with vents and a 1 mm recess the webcam is glued into, plus a cable hole. Printed top face down. |
+| `enclosure_lid.stl` | 1 | Lid with vents and a 1 mm recess the webcam is glued into, plus a cable hole. Holes for the battery holder screws and the battery leads. Printed top face down. |
+| `enclosure_battery_holder.stl` | 1 | Holds two 9V batteries flat on top of the lid, terminals toward the back. Print base down, no supports. 4x M3x6 up through the lid. |
 | `enclosure_brace.stl` | 1 | Holds the telescope rigidly: screws to the front wall (2x M3 + nuts inside) and to the bottom of both slit block halves (2x M3 through slots). |
 
 ![exploded](images/exploded.png)
@@ -47,7 +48,7 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 ## Slit block
 
 - Slit runs vertically. The carrier slides in sideways and is pushed against the closed end of the channel, which sets the slit's position across the dispersion. Sideways play only moves it along the slit, so reinserting it keeps the wavelength calibration (check it anyway).
-- 4x M3x30 bolts: heads in the hex pockets of the objective half, through both halves, into the telescope half. Other screws: telescope half to camera half 4x M3x10; camera half to wall 4x M3x8 from inside; camera board 4x M2x6. Don't over-tighten; the carrier must still slide.
+- 4x M3x30 bolts: heads in the hex pockets of the objective half, through both halves, into the telescope half. Other screws: telescope half to camera half 4x M3x10; camera half to wall 4x M3x8 from inside; camera board 4x M2x6; battery holder to lid 4x M3x6 from inside. Don't over-tighten; the carrier must still slide.
 - Focus each lens by screwing it in or out, then lock it with an M12x0.5 lock nut.
 - The printed thread has 0.5 mm of clearance and an 11 mm bore behind it. If a lens is still tight, raise `thread_clear` in `common.scad`, or set `tapped = true` and cut the thread with an M12x0.5 tap.
 
@@ -71,4 +72,8 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 - **OV9281 board**: M2 holes on the corners of a 28.5 mm square (`cam_hole_sq` in `grating_holder.scad`), lens assumed centred in the square. The board sits in a 36 mm square opening in the front wall, screwed flat against the camera half.
 - Right wall (back half): one 40 x 20 mm port for the power and motor wires.
 - Underneath, at the box centre: a 6 mm hole, 7 mm deep, for a heat-set insert to mount the box on the motor adapter (`insert_d`, `insert_depth`), plus 4x M3 pilots on a 30 mm square around it.
+- **Batteries**: two 9V blocks lie flat in the holder on the back half of the lid, terminals toward the back. Each one presses down past small lips on its front and side walls (the side walls are thin and free at the ends so they flex). To change one, pull off the snap clip, lift the terminal end (the wall there is only 6 mm high) and roll it out. The leads go into the box through a 10 mm hole just behind the holder. The ESP32 vents moved left of the holder.
+
+![battery holder](images/battery_holder.png)
+
 - The box is 70 mm tall with the lid. The lid's corner posts hang from the top (45° taper, prints without supports) so the board's corners fit under them.

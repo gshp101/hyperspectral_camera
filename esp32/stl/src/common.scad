@@ -27,7 +27,7 @@ m3_pilot  = 2.6;             // M3 self-tapping into plastic (or 4.0 for heat-se
 m2_pilot  = 1.7;
 m2_clear  = 2.4;
 nut_af    = 5.6;
-nut_depth = 2.6;
+nut_depth = 3.6;   // hex pocket for the M3x30 heads/nuts in the slit block lens face
 
 /* ---- grating ---- */
 grating_sq    = 25;    // pocket size; the 12.7 mm grating goes in an adapter frame

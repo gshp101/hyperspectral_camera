@@ -36,6 +36,7 @@ typedef struct {
     bool disabled;
     bool fine;              // 1/16 microstepping
     bool switch_a, switch_b;
+    uint32_t switch_glitches; // switch reads since Calibrate that were closed on some samples only
     float angle_deg;
     float deg_per_step;
     char last_error[96];

@@ -91,7 +91,10 @@ menu "Hyperspectral scanner"
             default 23
         config HSI_MOTOR_SWITCH_A_GPIO
             int "Limit switch A GPIO (white on the Pi)"
-            default 45
+            default 47
+            help
+                Not GPIO45: on the Waveshare ESP32-P4 DEV-KIT boards that pin switches
+                the microSD card's power. GPIO47 sits next to GPIO46 on the header.
         config HSI_MOTOR_SWITCH_B_GPIO
             int "Limit switch B GPIO (green on the Pi)"
             default 46

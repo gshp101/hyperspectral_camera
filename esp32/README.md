@@ -414,7 +414,10 @@ and nothing needs de-Bayering.
 
 The motor code is a port of `code/CameraPi/motor.py`. Pins are set under
 menuconfig -> Hyperspectral scanner -> Scan motor. Check the defaults against the
-board's header before wiring.
+board's header before wiring. Switch A used to default to GPIO45, but on the Waveshare
+DEV-KIT boards that pin also switches the microSD card's power, so it is now GPIO47, next
+to GPIO46 (switch B) on the header. If you wired it to GPIO45, move the wire to GPIO47 and
+build with a fresh `sdkconfig` (or set the pin in menuconfig).
 
 | A4988 / switch | Pi BCM pin | ESP32-P4 default |
 | --- | --- | --- |
@@ -422,7 +425,7 @@ board's header before wiring.
 | DIR | 26 | GPIO21 |
 | SLEEP | 16 | GPIO22 |
 | MS1-MS3 (tied, high = 1/16 step) | 19 | GPIO23 |
-| Limit switch "white" | 13 | GPIO45 |
+| Limit switch "white" | 13 | GPIO47 |
 | Limit switch "green" | 6 | GPIO46 |
 
 Run the A4988's logic supply (VDD) from the board's 3.3 V, so its inputs match the P4's

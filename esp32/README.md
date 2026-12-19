@@ -414,7 +414,10 @@ and nothing needs de-Bayering.
 
 The motor code is a port of `code/CameraPi/motor.py`. Pins are set under
 menuconfig -> Hyperspectral scanner -> Scan motor. Check the defaults against the
-board's header before wiring.
+board's header before wiring. Switch A used to default to GPIO45, but on the Waveshare
+DEV-KIT boards that pin also switches the microSD card's power, so it is now GPIO47, next
+to GPIO46 (switch B) on the header. If you wired it to GPIO45, move the wire to GPIO47 and
+build with a fresh `sdkconfig` (or set the pin in menuconfig).
 
 | A4988 / switch | Pi BCM pin | ESP32-P4 default |
 | --- | --- | --- |
@@ -422,7 +425,7 @@ board's header before wiring.
 | DIR | 26 | GPIO21 |
 | SLEEP | 16 | GPIO22 |
 | MS1-MS3 (tied, high = 1/16 step) | 19 | GPIO23 |
-| Limit switch "white" | 13 | GPIO45 |
+| Limit switch "white" | 13 | GPIO47 |
 | Limit switch "green" | 6 | GPIO46 |
 
 Run the A4988's logic supply (VDD) from the board's 3.3 V, so its inputs match the P4's
@@ -434,6 +437,14 @@ closed" if yours pull to ground instead.
 steps counter-clockwise to the other switch, and centres between them. That point
 becomes 0 degrees. It takes about 30 s and runs in the background while the page shows
 progress. Starting with a switch already closed is refused, as on the Pi.
+
+The switches are polled after every step, like the Pi did, and a switch only counts as
+closed when 8 reads over 0.7 ms all say closed. `switch_glitches` in
+`/api/motor/status` counts the reads since the last Calibrate that were closed on only
+some of those samples: spikes the motor current puts on the switch wires. A count that
+climbs into the thousands during a calibration means the wiring is noisy; twisting each
+switch pair, routing it away from the motor cable, or adding a 10k resistor to ground
+plus a 100 nF capacitor at each input will quiet it.
 
 ## USB webcam
 

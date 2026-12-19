@@ -19,7 +19,8 @@ static const char *TAG = "stepper";
 static struct {
     stepper_config_t cfg;
     SemaphoreHandle_t lock;
-    volatile uint32_t flags;      // latched switch hits (set from the GPIO interrupt too)
+    uint32_t flags;               // latched switch hits (confirmed by check_switches)
+    uint32_t glitches;            // switch reads that were closed on some samples only (noise)
     bool clockwise;
     bool fine;
     bool sleeping;
@@ -30,24 +31,40 @@ static struct {
     char last_error[96];
 } s;
 
-static void IRAM_ATTR switch_isr(void *arg)
-{
-    s.flags |= (uint32_t)(uintptr_t)arg;
-    s.calibrated = false;
-}
-
 static bool switch_closed(int gpio)
 {
     return gpio_get_level(gpio) == (s.cfg.switch_active_high ? 1 : 0);
 }
 
+// The switches are polled after every step, as on the Pi, rather than caught by an edge
+// interrupt: an interrupt latches any nanosecond spike that the motor current couples into
+// the switch wires (the internal pull resistors are weak, ~45k), and that reads as both
+// switches closing at once. A switch counts as closed only when every sample reads closed.
+#define SWITCH_SAMPLES     8
+#define SWITCH_SAMPLE_US   100
+
+static bool switch_closed_stable(int gpio)
+{
+    int closed = 0;
+    for (int i = 0; i < SWITCH_SAMPLES; i++) {
+        if (i > 0) {
+            ets_delay_us(SWITCH_SAMPLE_US);
+        }
+        closed += switch_closed(gpio) ? 1 : 0;
+    }
+    if (closed > 0 && closed < SWITCH_SAMPLES) {
+        s.glitches++;
+    }
+    return closed == SWITCH_SAMPLES;
+}
+
 static void check_switches(void)
 {
-    if (switch_closed(s.cfg.switch_a_gpio)) {
+    if (switch_closed_stable(s.cfg.switch_a_gpio)) {
         s.flags |= FLAG_A;
         s.calibrated = false;
     }
-    if (switch_closed(s.cfg.switch_b_gpio)) {
+    if (switch_closed_stable(s.cfg.switch_b_gpio)) {
         s.flags |= FLAG_B;
         s.calibrated = false;
     }
@@ -104,13 +121,9 @@ esp_err_t stepper_init(const stepper_config_t *config)
         .mode = GPIO_MODE_INPUT,
         .pull_down_en = config->switch_pull_down ? GPIO_PULLDOWN_ENABLE : GPIO_PULLDOWN_DISABLE,
         .pull_up_en = config->switch_pull_down ? GPIO_PULLUP_DISABLE : GPIO_PULLUP_ENABLE,
-        .intr_type = config->switch_active_high ? GPIO_INTR_POSEDGE : GPIO_INTR_NEGEDGE,
+        .intr_type = GPIO_INTR_DISABLE,
     };
     ESP_RETURN_ON_ERROR(gpio_config(&in), TAG, "switch pins");
-    esp_err_t err = gpio_install_isr_service(0);
-    ESP_RETURN_ON_FALSE(err == ESP_OK || err == ESP_ERR_INVALID_STATE, err, TAG, "isr service");
-    gpio_isr_handler_add(config->switch_a_gpio, switch_isr, (void *)FLAG_A);
-    gpio_isr_handler_add(config->switch_b_gpio, switch_isr, (void *)FLAG_B);
 
     set_direction(true);
     stepper_set_fine(false);
@@ -199,21 +212,41 @@ stepper_result_t stepper_rotate_to(float angle_deg, uint32_t period_ms)
 static bool back_off_switch(void)
 {
     if ((s.flags & (FLAG_A | FLAG_B)) == (FLAG_A | FLAG_B)) {
-        fail("both switches closed: wiring or switch fault");
-        return false;
+        // Read again after a pause: a disturbance from the motor has passed by now.
+        vTaskDelay(pdMS_TO_TICKS(50));
+        clear_switch_flags();
+        check_switches();
+        if ((s.flags & (FLAG_A | FLAG_B)) == (FLAG_A | FLAG_B)) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "both switches closed at %s end: wiring or switch fault",
+                     s.clockwise ? "clockwise" : "counter-clockwise");
+            fail(msg);
+            return false;
+        }
+        if (!(s.flags & (FLAG_A | FLAG_B))) {
+            ESP_LOGW(TAG, "switch read closed, then open again (noise?); carrying on");
+            return true;
+        }
     }
     int hit = (s.flags & FLAG_A) ? FLAG_A : FLAG_B;
+    ESP_LOGI(TAG, "%s switch is %s at %.2f deg", s.clockwise ? "clockwise" : "counter-clockwise",
+             hit == FLAG_A ? "A" : "B", s.angle);
     if (s.clockwise) {
         s.right_switch = hit;
     } else {
         s.left_switch = hit;
     }
+    // Back off until the switch reads open after three steps in a row, so contact bounce
+    // as it opens is not taken for a new hit.
     int back = s.clockwise ? -1 : 1;
-    for (int i = 0; i < 100; i++) {
+    int open = 0;
+    for (int i = 0; i < 200; i++) {
         vTaskDelay(pdMS_TO_TICKS(10));
         clear_switch_flags();
         stepper_step(back, 10);
-        if (!(s.flags & (FLAG_A | FLAG_B))) {
+        open = (s.flags & (FLAG_A | FLAG_B)) ? 0 : open + 1;
+        if (open >= 3) {
+            clear_switch_flags();
             return true;
         }
     }
@@ -244,6 +277,7 @@ esp_err_t stepper_calibrate(bool force)
         goto done;
     }
     s.last_error[0] = 0;
+    s.glitches = 0;
     s.flags &= ~FLAG_DISABLE;
     stepper_sleep();
     vTaskDelay(pdMS_TO_TICKS(1000));
@@ -300,7 +334,8 @@ esp_err_t stepper_calibrate(bool force)
     }
     s.angle = 0;
     s.calibrated = true;
-    ESP_LOGI(TAG, "calibrated: %d steps (%.1f deg) between switches", count, count * s.deg_per_step);
+    ESP_LOGI(TAG, "calibrated: %d steps (%.1f deg) between switches, %lu noisy switch reads", count,
+             count * s.deg_per_step, (unsigned long)s.glitches);
 
 done:
     xSemaphoreGiveRecursive(s.lock);
@@ -331,6 +366,7 @@ void stepper_get_status(stepper_status_t *st)
         .fine = s.fine,
         .switch_a = switch_closed(s.cfg.switch_a_gpio),
         .switch_b = switch_closed(s.cfg.switch_b_gpio),
+        .switch_glitches = s.glitches,
         .angle_deg = s.angle,
         .deg_per_step = s.deg_per_step,
     };

@@ -554,9 +554,10 @@ static esp_err_t motor_status_get(httpd_req_t *req)
     const char *busy = s_motor_job == JOB_CALIBRATE ? "calibrating" : s_motor_job == JOB_MOVE ? "moving" : "idle";
     snprintf(body, sizeof(body),
              "{\"state\":\"%s\",\"calibrated\":%s,\"angle_deg\":%.4f,\"deg_per_step\":%.4f,\"sleeping\":%s,"
-             "\"disabled\":%s,\"switch_a\":%s,\"switch_b\":%s,\"last_error\":\"%s\",\"last_result\":\"%s\"}",
+             "\"disabled\":%s,\"switch_a\":%s,\"switch_b\":%s,\"switch_glitches\":%lu,\"last_error\":\"%s\",\"last_result\":\"%s\"}",
              busy, st.calibrated ? "true" : "false", st.angle_deg, st.deg_per_step, st.sleeping ? "true" : "false",
-             st.disabled ? "true" : "false", st.switch_a ? "true" : "false", st.switch_b ? "true" : "false", err, res);
+             st.disabled ? "true" : "false", st.switch_a ? "true" : "false", st.switch_b ? "true" : "false",
+             (unsigned long)st.switch_glitches, err, res);
     return send_json(req, "200 OK", body);
 }
 

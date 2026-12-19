@@ -435,6 +435,14 @@ steps counter-clockwise to the other switch, and centres between them. That poin
 becomes 0 degrees. It takes about 30 s and runs in the background while the page shows
 progress. Starting with a switch already closed is refused, as on the Pi.
 
+The switches are polled after every step, like the Pi did, and a switch only counts as
+closed when 8 reads over 0.7 ms all say closed. `switch_glitches` in
+`/api/motor/status` counts the reads since the last Calibrate that were closed on only
+some of those samples: spikes the motor current puts on the switch wires. A count that
+climbs into the thousands during a calibration means the wiring is noisy; twisting each
+switch pair, routing it away from the motor cable, or adding a 10k resistor to ground
+plus a 100 nF capacitor at each input will quiet it.
+
 ## USB webcam
 
 Plug the webcam into one of the DEV-KIT's USB-A ports. The USB jumper picks which ports

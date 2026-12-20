@@ -60,6 +60,7 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 - The grating is tilted 10° to keep reflections off the slit.
 - The telescope arm is turned so the camera axis follows 550 nm in first order (about 9.8° for 300 l/mm). Change `centre_nm`, `lines_per_mm`, `grating_tilt` or `order_side` in `common.scad`.
 - The grating (or the adapter) sits on four small crush bumps in the pocket; the telescope half presses only its border. Put the grooved side toward the camera.
+- The pocket is 0.6 mm bigger than the grating (0.3 mm a side), with relief holes in its corners, so the grating drops in and lifts out without pressing. Lift it by its edge at the notch on the top side. The telescope half's clamp holds it in place.
 - Mount the OV9281 with its cable connector at the top, so the cable runs back over the driver board to the ESP32.
 
 ## Enclosure

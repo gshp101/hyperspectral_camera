@@ -45,6 +45,13 @@ module camera_half() {
             for (sx=[-1,1], sy=[-1,1]) translate([sx*bump_xy, sy*bump_xy, -pocket_d-eps])
                 cylinder(d=1.2, h=bump_h+eps, $fn=16);
         }
+        grating_frame() {
+            // corner reliefs: printed inside corners come out rounded and pinch the grating's corners
+            for (sx=[-1,1], sy=[-1,1]) translate([sx*(grating_sq+grating_clear)/2, sy*(grating_sq+grating_clear)/2, -pocket_d])
+                cylinder(d=1.6, h=pocket_d + 5, $fn=16);
+            // fingernail / tweezer notch on the top edge to lift the grating out
+            translate([-4, (grating_sq+grating_clear)/2 - 1, -pocket_d]) cube([8, 3.5, pocket_d + 5]);
+        }
         // light path: 26 mm square (rounded corners) for the camera's lens holder, 25 mm deep,
         // then the aperture up to the grating
         translate([0,0,-eps]) linear_extrude(cam_clear + eps)

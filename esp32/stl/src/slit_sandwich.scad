@@ -2,7 +2,7 @@
 //   half_block    print TWICE. The two halves face each other and make a channel for the
 //                 carrier. Each outer face has an M12x0.5 thread for an S-mount lens:
 //                 objective on the front half, collimator on the back half.
-//   carrier_base  the slit drops into its pocket (slit_type "foil" or "disk")
+//   carrier_base  the slit drops into its pocket (slit_type "foil", "disk" or "paper")
 //   carrier_cap   clamps the slit; 2x M2 screws in the handle
 // Export one part:  openscad -D 'part="half_block"' -o half_block.stl slit_sandwich.scad
 //   disk carrier:   openscad -D 'part="carrier_base"' -D 'slit_type="disk"' -o ... slit_sandwich.scad
@@ -14,18 +14,23 @@ part = "exploded";   // half_block | carrier_base | carrier_cap | assembly | exp
 /* ---- which slit the carrier is for ----
    "foil": 12.7 mm unmounted foil disk, 50 um thick (pocket 0.3 mm, clamped by a thin ring)
    "disk": 25.4 mm mounted slit, 2.5 mm thick (pocket 2.4 mm, clamped flat by the cap)
-   Both carriers have the same outside, so either slides into the same block. */
+   "paper": focusing target. A 19-20 mm disc of paper (print a pattern on it), back lit,
+            seen through a round window as wide as the lens bore. Clamped like the foil.
+   All carriers have the same outside, so any of them slides into the same block. */
 slit_type = "foil";
-foil = slit_type == "foil";
+foil  = slit_type == "foil";
+paper = slit_type == "paper";
+thin  = foil || paper;   // clamped by a ring on the cap
 
-item_d       = foil ? 12.7 : 25.4;
-item_t       = foil ? 0.05 : 2.5;
+item_d       = foil ? 12.7 : paper ? 20 : 25.4;
+item_t       = foil ? 0.05 : paper ? 0.1 : 2.5;
 slit_len     = 10;     // the slit runs along Y, across the slide direction
 pocket_clear = 0.3;
-pocket_depth = foil ? 0.30 : 2.4;   // the disk stands 0.1 mm proud so the cap clamps it
+pocket_depth = foil ? 0.30 : paper ? 0.25 : 2.4;   // the disk stands 0.1 mm proud so the cap clamps it
 foil_squeeze = 0.03;
 win_len      = foil ? 10.8 : 11.5;  // clear window at the slit, along the slit
 win_w        = foil ? 2.5 : 4;      // clear window, across the slit
+win_d        = 11;                  // paper carrier: round window, same as the lens bore (bore_d)
 
 /* ---- carrier (same outside for both) ---- */
 base_t     = 3.6;
@@ -48,6 +53,10 @@ module flared_window(len, w, depth, angle=30) {
         translate([0,0,eps/2]) cube([w, len, eps], center=true);
         translate([0,0,depth]) cube([w+grow, len+grow, eps], center=true);
     }
+}
+
+module round_window(d, depth, angle=30) {
+    cylinder(d1=d, d2=d + 2*depth*tan(angle), h=depth);
 }
 
 // inner face at z=0, lens face at z=-blk_t
@@ -90,18 +99,18 @@ module carrier_base() {   // top face (slit side) at z=0
         for (a=[0,180]) translate([foil_from_end,0,0]) rotate(a)
             translate([item_d/2-1, -1.5, -pocket_depth-0.4]) cube([3.5, 3, pocket_depth+1]);
         translate([foil_from_end, 0, -pocket_depth]) mirror([0,0,1])
-            flared_window(win_len, win_w, base_t);
+            if (paper) round_window(win_d, base_t); else flared_window(win_len, win_w, base_t);
         handle_screws(m2_pilot, 20);
         for (i=[0:3]) translate([carrier_in + handle_gap + 1.5 + i*2.4, -handle_w/2-1, -0.4]) cube([0.8, handle_w+2, 1]);
         // label on the handle: F = foil carrier, D = disk carrier
         translate([carrier_in + handle_gap + handle_len - 4, 0, -0.5]) linear_extrude(1)
-            text(foil ? "F" : "D", size=5, halign="center", valign="center");
+            text(foil ? "F" : paper ? "P" : "D", size=5, halign="center", valign="center");
     }
 }
 
 ring_od = item_d - 0.2;
 ring_id = 11.4;
-ring_h  = foil ? pocket_depth - item_t + foil_squeeze : 0;   // the disk carrier's cap is flat
+ring_h  = thin ? pocket_depth - item_t + foil_squeeze : 0;   // the disk carrier's cap is flat
 module carrier_cap() {
     difference() {
         union() {
@@ -111,7 +120,9 @@ module carrier_cap() {
                 translate([0,0,-1]) cylinder(d=ring_id, h=ring_h+2);
             }
         }
-        translate([foil_from_end, 0, -ring_h-eps]) flared_window(win_len, win_w+1, cap_t+ring_h+2*eps);
+        translate([foil_from_end, 0, -ring_h-eps])
+            if (paper) round_window(win_d, cap_t+ring_h+2*eps);
+            else flared_window(win_len, win_w+1, cap_t+ring_h+2*eps);
         handle_screws(m2_clear, 10);
     }
 }

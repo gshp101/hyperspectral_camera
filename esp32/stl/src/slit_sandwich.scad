@@ -70,12 +70,16 @@ module half_block() {
 
 carrier_len = carrier_in + handle_len;
 handle_w    = carrier_w + 6;
+// The wider handle must start outside the block, or its shoulder hits the block face before
+// the carrier's end reaches the stop wall and the slit ends up off the bore (it used to
+// start 1 mm inside, so the slit sat 1 mm off centre). handle_gap keeps the stop in charge.
+handle_gap  = 0.6;
 module carrier_outline(t) {
-    translate([0, -carrier_w/2, 0]) cube([carrier_in + 1, carrier_w, t]);
-    translate([carrier_in - 1, -handle_w/2, 0]) cube([handle_len + 1, handle_w, t]);
+    translate([0, -carrier_w/2, 0]) cube([carrier_in + handle_gap + 1, carrier_w, t]);
+    translate([carrier_in + handle_gap, -handle_w/2, 0]) cube([handle_len, handle_w, t]);
 }
 module handle_screws(d, h) {
-    for (sy=[-1,1]) translate([carrier_in + handle_len/2 + 1, sy*(handle_w/2 - 3), -h/2])
+    for (sy=[-1,1]) translate([carrier_in + handle_gap + handle_len/2, sy*(handle_w/2 - 3), -h/2])
         cylinder(d=d, h=h, $fn=32);
 }
 
@@ -88,9 +92,9 @@ module carrier_base() {   // top face (slit side) at z=0
         translate([foil_from_end, 0, -pocket_depth]) mirror([0,0,1])
             flared_window(win_len, win_w, base_t);
         handle_screws(m2_pilot, 20);
-        for (i=[0:3]) translate([carrier_in + 2 + i*2.4, -handle_w/2-1, -0.4]) cube([0.8, handle_w+2, 1]);
+        for (i=[0:3]) translate([carrier_in + handle_gap + 1.5 + i*2.4, -handle_w/2-1, -0.4]) cube([0.8, handle_w+2, 1]);
         // label on the handle: F = foil carrier, D = disk carrier
-        translate([carrier_in + handle_len - 3.5, 0, -0.5]) linear_extrude(1)
+        translate([carrier_in + handle_gap + handle_len - 4, 0, -0.5]) linear_extrude(1)
             text(foil ? "F" : "D", size=5, halign="center", valign="center");
     }
 }

@@ -48,7 +48,7 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 
 ## Slit block
 
-- Slit runs vertically. The carrier slides in sideways and is pushed against the closed end of the channel, which sets the slit's position across the dispersion. Sideways play only moves it along the slit, so reinserting it keeps the wavelength calibration (check it anyway).
+- Slit runs vertically. The carrier slides in sideways and is pushed against the closed end of the channel, which sets the slit's position across the dispersion. Pushed home, the slit is centred on the lens bore. The handle stops 0.6 mm short of the block face so it never touches first. Sideways play only moves it along the slit, so reinserting it keeps the wavelength calibration (check it anyway).
 - 4x M3x30 bolts: heads in the hex pockets of the objective half, through both halves, into the telescope half. Other screws: telescope half to camera half 4x M3x10; camera half to wall 4x M3x8 from inside; camera board 4x M2x6; battery holder to lid 4x M3x6 from inside. Don't over-tighten; the carrier must still slide.
 - Focus each lens by screwing it in or out, then run a `lens_lock_ring.stl` down its barrel, notches out, and tighten it against the block face. Put the ring on the lens before you screw the lens in. (A metal M12x0.5 lock nut works too, if it is under 16 mm across.)
 

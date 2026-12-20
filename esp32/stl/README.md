@@ -38,6 +38,7 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 | `grating_camera_half.stl` | 1 | Bolts to the outside of the enclosure's front wall. The OV9281 board screws flat onto its back face (4x M2), with its lens holder in a 26 mm square opening that leaves 25 mm clear in front of the board. Holds the grating in a tilted pocket. |
 | `grating_telescope_half.stl` | 1 | Screws over the camera half (4x M3) and clamps the grating. The slit block bolts to its front, turned by the diffraction angle. |
 | `grating_adapter_12mm.stl` | 1 | Frame that holds the 12.7 mm grating in the 25 mm pocket. Four crush ribs grip it; add a dab of glue at a corner if it's loose. |
+| `lens_lock_ring.stl` | 2 | Lock ring for each S-mount lens on the slit block: M12x0.5 printed thread (same as the block), 15.4 mm across and 5 mm tall so it fits the telescope half's 16 mm lens recess. Four notches in the top rim for a small flat screwdriver or tweezers. Print notches up. |
 | `enclosure_box.stl` | 1 | Box for the ESP32-P4 board, buck converter and motor driver board. |
 | `enclosure_lid.stl` | 1 | Lid with vents and a 1 mm recess the webcam is glued into, plus a cable hole. Holes for the battery holder screws and the battery leads. Printed top face down. |
 | `enclosure_battery_holder.stl` | 1 | Holds two 9V batteries flat on top of the lid, terminals toward the back. Print base down, no supports. 4x M3x6 up through the lid. |
@@ -47,9 +48,11 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 
 ## Slit block
 
-- Slit runs vertically. The carrier slides in sideways and is pushed against the closed end of the channel, which sets the slit's position across the dispersion. Sideways play only moves it along the slit, so reinserting it keeps the wavelength calibration (check it anyway).
+- Slit runs vertically. The carrier slides in sideways and is pushed against the closed end of the channel, which sets the slit's position across the dispersion. Pushed home, the slit is centred on the lens bore. The handle stops 0.6 mm short of the block face so it never touches first. Sideways play only moves it along the slit, so reinserting it keeps the wavelength calibration (check it anyway).
 - 4x M3x30 bolts: heads in the hex pockets of the objective half, through both halves, into the telescope half. Other screws: telescope half to camera half 4x M3x10; camera half to wall 4x M3x8 from inside; camera board 4x M2x6; battery holder to lid 4x M3x6 from inside. Don't over-tighten; the carrier must still slide.
-- Focus each lens by screwing it in or out, then lock it with an M12x0.5 lock nut.
+- Focus each lens by screwing it in or out, then run a `lens_lock_ring.stl` down its barrel, notches out, and tighten it against the block face. Put the ring on the lens before you screw the lens in. (A metal M12x0.5 lock nut works too, if it is under 16 mm across.)
+
+![lens lock ring](images/lens_lock_ring.png)
 - The printed thread has 0.5 mm of clearance and an 11 mm bore behind it. If a lens is still tight, raise `thread_clear` in `common.scad`, or set `tapped = true` and cut the thread with an M12x0.5 tap.
 
 ![foil carrier](images/slit_sandwich.png)
@@ -60,6 +63,7 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 - The grating is tilted 10° to keep reflections off the slit.
 - The telescope arm is turned so the camera axis follows 550 nm in first order (about 9.8° for 300 l/mm). Change `centre_nm`, `lines_per_mm`, `grating_tilt` or `order_side` in `common.scad`.
 - The grating (or the adapter) sits on four small crush bumps in the pocket; the telescope half presses only its border. Put the grooved side toward the camera.
+- The pocket is 0.6 mm bigger than the grating (0.3 mm a side), with relief holes in its corners, so the grating drops in and lifts out without pressing. Lift it by its edge at the notch on the top side. The telescope half's clamp holds it in place.
 - Mount the OV9281 with its cable connector at the top, so the cable runs back over the driver board to the ESP32.
 
 ## Enclosure

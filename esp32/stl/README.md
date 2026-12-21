@@ -44,8 +44,13 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 | `enclosure_lid.stl` | 1 | Lid with vents and a 1 mm recess the webcam is glued into, plus a cable hole. Holes for the battery holder screws and the battery leads. Printed top face down. |
 | `enclosure_battery_holder.stl` | 1 | Holds two 9V batteries flat on top of the lid, terminals toward the back. Print base down, no supports. 4x M3x6 up through the lid. |
 | `enclosure_brace.stl` | 1 | Holds the telescope rigidly: screws to the front wall (2x M3 + nuts inside) and to the bottom of both slit block halves (2x M3 through slots). |
+| `focus_stand.stl` | 1 (tool) | L-shaped bench stand for focusing the OV9281's own lens. The board screws to the back of a 5 mm upright with the same 4x M2x6 and 28.5 mm pattern as the camera half, and the lens holder pokes through a 26 mm opening, so the whole barrel sticks out the front where you can turn it. Gussets are behind, outside the board. A 1/4"-20 nut trap underneath fits a tripod or camera clamp. Print base down, no supports. Source `src/focus_stand.scad`. |
 
 ![exploded](images/exploded.png)
+
+![focus stand](images/focus_stand.png)
+
+- Focusing the OV9281 lens: in the spectrograph it looks at collimated light, so focus it at infinity. Put it on the stand, aim it at something at least 20-30 m away (out a window), watch the camera check image, and turn the lens until edges are sharpest. Then lock it (a dab of nail varnish or the lens's lock nut) and move the board back to the camera half.
 
 ## Slit block
 

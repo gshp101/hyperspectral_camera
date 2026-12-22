@@ -80,6 +80,7 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 
 - Print it as exported (cavity up, no supports), 0.1 mm layers, in black.
 - To swap: work somewhere dust free with the board face down, undo the two screws from the back, lift the stock holder off and fit this one. Don't touch the sensor. The screw holes are 1.6 mm pilots for M2 self-tapping screws; for M1.6 screws set `screw_pilot = 1.3`.
+- It is 24.6 mm across the ears, so it has 0.7 mm to spare on each side in the 26 mm openings of the focus stand and the grating camera half, whichever way round the ears sit.
 - The foot is 16 x 16 mm with a 13 x 13 mm cavity, 3.5 mm deep. Check that no part on the board sits under the rim before tightening.
 - If the lens stops on the holder before it focuses, lower `holder_h`; if it is nearly out of the thread at focus, raise it.
 - The printed thread is a loose fit. Wrap the lens thread in a turn or two of PTFE tape to stop it wobbling, or use a `lens_lock_ring.stl` if the lens has 5 mm of thread to spare above the holder.

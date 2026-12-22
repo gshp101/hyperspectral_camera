@@ -25,7 +25,7 @@ screw_depth   = 7;
 body_sq       = 16;    // foot around the sensor
 cavity_sq     = 13;    // room for the sensor and the small parts beside it
 cavity_h      = 3.5;
-ear_w         = 5.2;
+ear_w         = 4.6;   // 24.6 mm across the ears: 0.7 mm clear each side in the 26 mm opening
 max_w         = 25.4;  // must drop into the 26 mm opening (cam_hole)
 chamfer       = 0.4;   // thread lead-in at the top
 

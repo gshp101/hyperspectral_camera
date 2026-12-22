@@ -42,7 +42,8 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 | `lens_holder_16mm.stl` | 1 | Taller M12 holder for the OV9281 board, 14 mm instead of the stock 9.42 mm, so the 16 mm lens can reach focus. Uses the stock holder's two screws, 20 mm apart. See below. |
 | `lens_lock_ring.stl` | 2 | Lock ring for each S-mount lens on the slit block: M12x0.5 printed thread (same as the block), 15.4 mm across and 5 mm tall so it fits the telescope half's 16 mm lens recess. Four notches in the top rim for a small flat screwdriver or tweezers. Print notches up. |
 | `enclosure_box.stl` | 1 | Box for the ESP32-P4 board, buck converter and motor driver board. |
-| `enclosure_lid.stl` | 1 | Lid with vents and a 1 mm recess the webcam is glued into, plus a cable hole. Holes for the battery holder screws and the battery leads. Printed top face down. |
+| `enclosure_lid.stl` | 1 | Lid with vents and a 1 mm recess for the webcam pedestal (4 screw holes), plus a cable hole. Holes for the battery holder screws and the battery leads. Printed top face down. |
+| `enclosure_webcam_mount.stl` | 1 | Pedestal that holds the webcam above the optics, aimed along the telescope. Print as exported (front face down), no supports. See below. |
 | `enclosure_battery_holder.stl` | 1 | Holds two 9V batteries flat on top of the lid, terminals toward the back. Print base down, no supports. 4x M3x6 up through the lid. |
 | `enclosure_brace.stl` | 1 | Holds the telescope rigidly: screws to the front wall (2x M3 + nuts inside) and to the bottom of both slit block halves (2x M3 through slots). |
 | `focus_stand.stl` | 1 (tool) | L-shaped bench stand for focusing the OV9281's own lens. The board screws to the back of a 5 mm upright with the same 4x M2x6 and 28.5 mm pattern as the camera half, and the lens holder pokes through a 26 mm opening, so the whole barrel sticks out the front where you can turn it. Gussets are behind, outside the board. A 1/4"-20 nut trap underneath fits a tripod or camera clamp. Print base down, no supports. Source `src/focus_stand.scad`. |
@@ -102,3 +103,16 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 ![battery holder](images/battery_holder.png)
 
 - The box is 70 mm tall with the lid. The lid's corner posts hang from the top (45° taper, prints without supports) so the board's corners fit under them.
+
+## Webcam mount
+
+![webcam mount](images/webcam_mount.png)
+
+- The foot drops into the 45 x 32 mm recess in the lid, so neither the box nor an already printed lid has to be printed again. For a lid without the four screw holes, set the pedestal in the recess and drill 3.3 mm through its foot into the lid.
+- Foot: 4x M3x12 up from inside the lid, nuts on top of the foot.
+- Webcam (70 x 25 x 19 mm, flap 65 x 16 x 5 mm): drill two 3.3 mm holes in the flap, 36 mm apart, 18 mm either side of the lens and halfway across the 16 mm. Countersink them for M3 flat heads. Fasten with 2x M3x12 flat head screws; the nuts sit in pockets under the table and can't turn.
+- Fold the flap so it points back, toward the batteries, with the webcam body in front of the table.
+- The telescope looks out 9.8° to the side of the box, so the webcam does too: the hole pattern is turned by the same angle, and the lens sits directly above the telescope axis. That keeps the (vertical) slit line in the middle of the picture, left to right, at any distance. The groove on the table shows the axis.
+- Fine aim: the right hole (seen from the front, facing the lens) is a pivot and the left one a curved slot, 7° each way. Swing the webcam until the scanned line is centred, then tighten both. Up and down is set by the flap's hinge.
+- The lens is about 50 mm above the lid. The optics stay out of the picture as long as the webcam sees less than 35° below level.
+- If you change `centre_nm`, `lines_per_mm` or `grating_tilt`, export the pedestal again.

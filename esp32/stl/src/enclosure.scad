@@ -1,11 +1,12 @@
 // Enclosure for the ESP32-P4 board, OV9281 camera, buck converter and stepper driver board.
 // The camera half of the grating holder bolts to the outside of the front wall; the camera
 // board hangs inside on M2 standoffs and looks out through the wall opening.
-// The USB webcam is glued onto a pad on the lid.
+// The USB webcam screws onto a pedestal that sits in a recess on the lid.
 //
 //   box   print open side up
 //   lid   print flat; 4x M3 screws into the corner posts
 //   battery  holder for two 9V batteries, print base down; 4x M3x6 up through the lid
+//   webcam   pedestal for the webcam, print front face down (as exported)
 // Export one part:  openscad -D 'part="box"' -o enclosure_box.stl enclosure.scad
 //
 // CHECK the board positions and port cutouts against your parts before printing.
@@ -15,7 +16,7 @@ include <common.scad>
 use <grating_holder.scad>
 use <slit_sandwich.scad>
 
-part = "assembly";   // box | lid | brace | battery | assembly | exploded | open (no lid)
+part = "assembly";   // box | lid | brace | battery | webcam | assembly | exploded | open (no lid)
 
 wall  = 3;
 floor_t = 3;
@@ -81,11 +82,34 @@ cutouts = [
 ];
 round_holes = [];   // [wall, centre along wall, height, diameter]
 
-/* ---- webcam pad on the lid ---- */
-cam_pad      = [45, 32];   // webcam footprint
+/* ---- webcam recess on the lid (the pedestal's foot sits in it) ---- */
+cam_pad      = [45, 32];
 cam_pad_pos  = [out_w/2, 26];   // centre, from the box's front-left corner, above the optics
 cam_cable_d  = 10;
 vent_rects   = [[3, 14, 28, 26], [84, 14, 24, 34], [3, 70, 40, 40]];   // [x, y, w, d] inside: buck/driver, front right, over the ESP32 (left of the battery holder)
+
+/* ---- webcam pedestal ----
+   An I-shaped bracket: foot in the lid's recess, leaning web, table on top. The webcam's
+   fold-out flap screws to the table with two M3 countersunk screws side by side.
+   The telescope looks out at an angle (dev) to the box, so the table's hole pattern is
+   turned by dev and shifted to put the webcam's lens straight above the telescope axis.
+   The slit's line then stays in the middle of the picture, left to right, at any distance.
+   One hole is a pivot, the other a curved slot, to fine-tune the aim. */
+wc_body      = [70, 19, 25];   // webcam width, depth, height; lens in the middle of the front
+wc_flap      = [65, 16, 5];    // fold-out flap: along the webcam, front to back, thickness (Joe)
+wc_h         = 38;             // table top above the recess floor (lid top + 37)
+wc_hole_sp   = 36;             // between the two flap screws
+wc_swing     = 7;              // deg each way
+wc_table_w   = 56;
+wc_table_t   = 6;
+wc_foot_t    = 6;
+wc_web       = 14;
+wc_foot_clear = 0.4;           // total, foot in the recess
+wc_foot_holes = [ for (x=[-17,17], y=[-10,10]) [x, y] ];   // M3, from the recess centre
+wc_nut_af    = 5.9;            // M3 nut across flats, loose
+wc_nut_t     = 3;
+// table centre: on the vertical plane through the telescope axis, at the recess's middle
+wc_x = -tan(dev) * (zg + cam_pad_pos[1]);   // from the recess centre
 
 /* ---- battery holder on the lid: two 9V blocks lying flat, terminals toward the back ----
    Each battery snaps in under small lips on its side and front walls. To change one: pull
@@ -197,9 +221,10 @@ module lid() {   // modelled in place: bottom face at z = out_h
         translate([wall + corner_post + 2.3, wall + 2.3, -3]) cube([in_w - 2*corner_post - 4.6, in_d - 4.6, 3]);
         for (x=[wall + corner_post/2, out_w - wall - corner_post/2], y=[wall + corner_post/2, out_d - wall - corner_post/2])
             translate([x, y, -1]) { cylinder(d=m3_clear, h=10, $fn=24); translate([0,0,lid_t-1.6+1]) cylinder(d=6, h=3, $fn=32); }
-        // webcam pad: 1 mm recess that locates the webcam while the glue sets
+        // 1 mm recess that locates the webcam pedestal, and its 4 screws
+        for (p=wc_foot_holes) translate([cam_pad_pos[0] + p[0], cam_pad_pos[1] + p[1], -5]) cylinder(d=m3_clear, h=10, $fn=24);
         translate([cam_pad_pos[0] - cam_pad[0]/2, cam_pad_pos[1] - cam_pad[1]/2, lid_t - 1]) cube([cam_pad[0], cam_pad[1], 2]);
-        // webcam cable hole just behind the pad
+        // webcam cable hole just behind the recess
         translate([cam_pad_pos[0], cam_pad_pos[1] + cam_pad[1]/2 + cam_cable_d/2 + 2, -5]) cylinder(d=cam_cable_d, h=10);
         // vents
         for (v=vent_rects) for (i=[0:floor((v[2]-2)/5)])
@@ -247,6 +272,55 @@ module batteries() {
             cube(bat);
 }
 
+// webcam pedestal; origin at the recess centre, on the recess floor, front toward -Y
+module webcam_mount() {
+    d  = cam_pad[1] - wc_foot_clear;
+    fw = cam_pad[0] - wc_foot_clear;
+    zt = wc_h - wc_table_t;
+    f  = 2;    // chamfers where the web meets the foot and the table
+    difference() {
+        translate([0, d/2, 0]) rotate([90, 0, 0]) linear_extrude(d, convexity=6) union() {
+            translate([-fw/2, 0]) square([fw, wc_foot_t]);
+            translate([wc_x - wc_table_w/2, zt]) square([wc_table_w, wc_table_t]);
+            polygon([[-wc_web/2, wc_foot_t - eps], [wc_web/2, wc_foot_t - eps],
+                     [wc_x + wc_web/2, zt + eps], [wc_x - wc_web/2, zt + eps]]);
+            hull() { translate([-wc_web/2 - f, wc_foot_t - eps]) square([wc_web + 2*f, eps]);
+                     translate([-wc_web/2, wc_foot_t]) square([wc_web, f]); }
+            hull() { translate([wc_x - wc_web/2 - f, zt]) square([wc_web + 2*f, eps]);
+                     translate([wc_x - wc_web/2, zt - f]) square([wc_web, f]); }
+        }
+        // foot screws: from inside the lid, nuts on top of the foot
+        for (p=wc_foot_holes) translate([p[0], p[1], -1]) cylinder(d=m3_clear, h=wc_foot_t + 2, $fn=24);
+        // flap screws, on a line square to the telescope axis; nuts underneath can't turn
+        translate([wc_x, 0, 0]) rotate([0, 0, dev]) {
+            translate([wc_hole_sp/2, 0, 0]) {
+                translate([0, 0, zt - 1]) cylinder(d=m3_clear, h=wc_table_t + 2, $fn=24);   // pivot
+                translate([0, 0, zt - eps]) cylinder(d=wc_nut_af/cos(30), h=wc_nut_t, $fn=6);
+                wc_arc() translate([0, 0, zt - 1]) cylinder(d=m3_clear, h=wc_table_t + 2, $fn=24);
+                wc_arc() translate([0, 0, zt - eps]) cylinder(d=wc_nut_af, h=wc_nut_t, $fn=48);
+                // room for the nut's corners at the ends of the groove
+                for (a=[-1,1]) rotate([0, 0, a*wc_swing]) translate([-wc_hole_sp, a*0.4, zt - eps])
+                    cylinder(d=wc_nut_af/cos(30), h=wc_nut_t, $fn=6);
+            }
+            // sight line on the table: put the webcam's lens over it
+            translate([-0.4, -cam_pad[1], wc_h - 0.6]) cube([0.8, 2*cam_pad[1], 1]);
+        }
+    }
+}
+module wc_arc() {   // sweeps a child along the slot, around the pivot
+    n = 6;
+    for (i=[0:n-1]) hull() for (k=[i, i+1])
+        rotate([0, 0, -wc_swing + 2*wc_swing*k/n]) translate([-wc_hole_sp, 0, 0]) children();
+}
+// webcam in place on the pedestal (preview): body at the front, flap folded back
+module webcam() {
+    translate([wc_x, 0, wc_h]) rotate([0, 0, dev]) {
+        translate([-wc_flap[0]/2, -wc_flap[1]/2, 0]) cube(wc_flap);
+        translate([-wc_body[0]/2, -wc_flap[1]/2 - wc_body[1], 0]) cube(wc_body);
+        translate([0, -wc_flap[1]/2 - wc_body[1], wc_body[2]/2]) rotate([90, 0, 0]) cylinder(d=10, h=2);
+    }
+}
+
 // boards as plain blocks, for checking the fit
 module boards() {
     color("green", 0.8) translate([wall + esp_pos[0], wall + esp_pos[1], floor_t + esp_standoff]) cube([esp_size[0], esp_size[1], 1.6]);
@@ -256,7 +330,6 @@ module boards() {
     color("blue", 0.8)  translate([wall + buck_pos[0], wall + buck_pos[1], floor_t + board_standoff]) cube([buck_size[0], buck_size[1], 14]);
     color("red", 0.8)   translate([wall + drv_pos[0], wall + drv_pos[1], floor_t + board_standoff]) cube([drv_size[0], drv_size[1], drv_h]);
     color("purple", 0.8) translate([cam_x - cam_board/2, 0, cam_z - cam_board/2]) cube([cam_board, 1.6, cam_board]);   // flush on the camera half
-    color("gray") translate([cam_pad_pos[0] - cam_pad[0]/2, cam_pad_pos[1] - cam_pad[1]/2, out_h + lid_t - 1]) cube([cam_pad[0], cam_pad[1], 25]);   // webcam (approx.)
 }
 
 // optics in place: camera frame -> enclosure (camera axis out through the front)
@@ -307,6 +380,7 @@ module brace() {
 if (part == "brace") brace();
 if (part == "box") box();
 if (part == "battery") battery_holder();
+if (part == "webcam") translate([0, 0, (cam_pad[1] - wc_foot_clear)/2]) rotate([90, 0, 0]) webcam_mount();   // printed front face down
 if (part == "lid") translate([0, out_d, out_h + lid_t]) rotate([180, 0, 0]) lid();   // printed top face down
 if (part == "open") { color("dimgray") box(); boards(); optics(0); color("darkslategray") brace(); }
 if (part == "assembly" || part == "exploded") {
@@ -314,7 +388,10 @@ if (part == "assembly" || part == "exploded") {
     color("dimgray", 0.9) box();
     translate([0, 0, e*40]) { color("slategray", 0.9) lid();
         translate([bat_pos[0], bat_pos[1], out_h + lid_t + e*20]) color("darkslategray") battery_holder();
-        translate([0, 0, e*20]) batteries(); }
+        translate([0, 0, e*20]) batteries();
+        translate([cam_pad_pos[0], cam_pad_pos[1], out_h + lid_t - 1 + e*20]) {
+            color("darkorange") webcam_mount();
+            translate([0, 0, e*15]) color("gray") webcam(); } }
     boards();
     optics(e);
     translate([0, -e*10, -e*20]) color("darkslategray") brace();

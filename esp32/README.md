@@ -552,7 +552,22 @@ into `hsi/calibration.json` (created if the card has none) and are used by every
    them) and have to be taken again, and the scan window keeps its distance from the frame
    centre, or becomes the whole frame if most of it no longer fits: check it and set it again.
    **Clear: camera orientation** goes back to the menuconfig setting.
-2. **Slit position** (optional; grating out, slit in, evenly lit). **Find slit** locates the
+
+   **Angled telescope arm.** In the printed spectrograph the telescope arm is turned 9.8 degrees
+   from the camera, the grating's diffraction angle. With the grating out the light goes straight
+   on, so the camera looks past the slit, which falls about 2.8 mm off the middle of the sensor
+   and outside the frame. The shot works out from the arm angle and the 16 mm lens (menuconfig:
+   Hyperspectral camera) where the slit falls on the webcam once the grating is back. Of left,
+   right and no angle it takes the one that puts the slit nearest the middle of the webcam
+   picture, so the webcam has to point along the telescope, within about 10 degrees. Webcam lens
+   distortion is not corrected and can move the line a few pixels. If the lenses light only part
+   of the sensor, only that part is matched; too little of it is refused.
+
+   *Check:* the green line should stand upright near the middle of the viewfinder. With slit and
+   grating back in, put a small lamp in the scene and turn the scanner until the lamp is on the
+   green line: its spectrum should then be at its brightest in the camera check, and vanish when
+   the lamp is moved off the line to either side.
+2. **Slit position** (optional; not needed, and refused, with an angled arm; grating out, slit in, evenly lit). **Find slit** locates the
    slit line on the HQ camera frame. Without it the slit is taken to be at the centre column
    of the frame. If the line runs sideways, it asks for the registration snapshot first. It can
    also be typed in by hand.

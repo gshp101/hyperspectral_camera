@@ -222,6 +222,11 @@ static void load_registration(const cJSON *o)
     r->scale = get_num(o, "scale", 0);
     r->rotation_deg = get_num(o, "rotation_deg", 0);
     r->mirrored = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "mirrored"));
+    const cJSON *arm = cJSON_GetObjectItemCaseSensitive(o, "arm");
+    if (get_nums(arm, "col", r->arm.col, 2) == 2 && get_nums(arm, "row", r->arm.row, 2) == 2) {
+        r->arm.cy = get_num(arm, "cy", s_cal.raw_h / 2.0);
+        r->arm.side = (int)get_num(arm, "side", 0);
+    }
     r->exposure_us = get_num(o, "exposure_us", 0);
     get_str(o, "time", r->time, sizeof(r->time));
     r->valid = true;
@@ -550,6 +555,17 @@ esp_err_t calibration_save_registration(const cal_registration_t *r)
     cJSON_AddNumberToObject(o, "scale", r->scale);
     cJSON_AddNumberToObject(o, "rotation_deg", r->rotation_deg);
     cJSON_AddBoolToObject(o, "mirrored", r->mirrored);
+    if (r->arm.side) {
+        cJSON *a = cJSON_CreateObject();
+        cJSON_AddStringToObject(a, "about", "angled telescope arm: slit at raw row y = webcam col[0]+col[1]*(y-cy), "
+                                            "row[0]+row[1]*(y-cy)");
+        cJSON_AddNumberToObject(a, "angle_deg", CONFIG_HSI_ARM_ANGLE_TENTHS / 10.0);
+        cJSON_AddNumberToObject(a, "side", r->arm.side);
+        cJSON_AddNumberToObject(a, "cy", r->arm.cy);
+        cJSON_AddItemToObject(a, "col", doubles(r->arm.col, 2));
+        cJSON_AddItemToObject(a, "row", doubles(r->arm.row, 2));
+        cJSON_AddItemToObject(o, "arm", a);
+    }
     cJSON_AddNumberToObject(o, "exposure_us", r->exposure_us);
     cJSON_AddStringToObject(o, "time", r->time);
     tag_section(o);
@@ -778,6 +794,11 @@ esp_err_t calibration_clear(const char *what)
     return err;
 }
 
+bool calibration_arm_angled(void)
+{
+    return s_cal.reg.valid && s_cal.reg.arm.side != 0;
+}
+
 double calibration_slit_x(double y)
 {
     return s_cal.slit.x + s_cal.slit.dxdy * (y - s_cal.slit.cy);
@@ -787,6 +808,12 @@ bool calibration_webcam_point(double y, double *col, double *row)
 {
     if (!s_cal.reg.valid) {
         return false;
+    }
+    const cm_arm_line_t *a = &s_cal.reg.arm;
+    if (a->side) {
+        *col = a->col[0] + a->col[1] * (y - a->cy);
+        *row = a->row[0] + a->row[1] * (y - a->cy);
+        return true;
     }
     cm_warp_apply(&s_cal.reg.warp, calibration_slit_x(y), y, col, row);
     return true;

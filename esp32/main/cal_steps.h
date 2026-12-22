@@ -33,7 +33,7 @@ typedef struct {
     uint32_t exposure_us;     // exposure used (after auto exposure)
     uint32_t elapsed_ms;
     int frames, frames_expected;   // wavelength scan progress
-    char message[480];        // result or error, in words
+    char message[800];        // result or error, in words
 } calsteps_status_t;
 
 // exposure_us = 0 picks the exposure automatically. angle_deg: the wavelength scan's sweep

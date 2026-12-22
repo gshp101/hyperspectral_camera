@@ -292,10 +292,10 @@ static void scan_task(void *arg)
                       x0, y0, x1, y1, wc_w, wc_h, stepper_deg_per_step(), ts, cal, comment);
     if (use_reg) {
         hl += snprintf(hdr + hl, hdr_size - hl,
-                       ",\"line\":\"registered\",\"registration\":{\"time\":\"%s\",\"ncc\":%.3f,"
+                       ",\"line\":\"registered\",\"registration\":{\"time\":\"%s\",\"ncc\":%.3f,\"arm_side\":%d,"
                        "\"slit\":{\"x\":%.2f,\"cy\":%.1f,\"dxdy\":%.5f,\"measured\":%s},"
                        "\"first_row\":[%.2f,%.2f],\"last_row\":[%.2f,%.2f]}",
-                       reg->time, reg->ncc, calib->slit.x, calib->slit.cy, calib->slit.dxdy,
+                       reg->time, reg->ncc, reg->arm.side, calib->slit.x, calib->slit.cy, calib->slit.dxdy,
                        calib->slit.measured ? "true" : "false", pts[0], pts[wh], pts[wh - 1], pts[2 * wh - 1]);
     } else {
         hl += snprintf(hdr + hl, hdr_size - hl, ",\"line\":\"centre_column\"");

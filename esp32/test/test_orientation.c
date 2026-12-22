@@ -5,7 +5,10 @@
 // steps as on the scanner: sensor flips, RAW10 packing, raw_transpose, unpacking, 2x2 sums,
 // cm_register, cm_orient_correct. After the correction the frame must be upright on the webcam
 // image, and the map carried over with cm_warp_reorient must refine to the right one.
-// It runs at two sizes: the hyperspectral camera seeing much of the webcam's view (the HQ
+// The angled telescope arm: the same camera looking 9.8 degrees past the telescope, as with the
+// printed parts when the grating is out. The slit line worked out by cm_arm_line must fall where
+// the telescope points on the webcam image.
+// The mounts run at two sizes: the hyperspectral camera seeing much of the webcam's view (the HQ
 // camera on the Pi), and a small patch of it (a 16 mm lens behind a telescope).
 #include <math.h>
 #include <stdio.h>
@@ -154,6 +157,74 @@ static int test_mount(const mount_t *m, double tilt, const cm_img_t *W, uint16_t
     return ok;
 }
 
+// The printed spectrograph with the grating out: the camera, its own lens in front, looks arm
+// degrees past the telescope, whose middle is at webcam (tx, 235). barrel: webcam distortion.
+// lit: slope from the telescope's axis where its picture ends, with a soft edge. dark: the lower
+// left of the scene is nearly black.
+static int test_arm(double arm, int side, int turned, double tilt, double tx, double barrel, double lit, bool dark,
+                    const char *name)
+{
+    const double lens = 16.0 / 0.003, k = 0.18 * lens;   // webcam pixels per unit of slope at the telescope
+    const double a = side * arm * M_PI / 180, t = tilt * M_PI / 180;
+    const int w = turned ? NH : NW, h = turned ? NW : NH;
+    cm_img_t P, W;
+    cm_img_alloc(&P, w / 2, h / 2, 2, 0.5);
+    cm_img_alloc(&W, WW, WH, 1, 0);
+    for (int j = 0; j < P.h; j++) {
+        for (int i = 0; i < P.w; i++) {
+            double x = (2 * i + 0.5 - (w - 1) / 2.0) / lens, y = (2 * j + 0.5 - (h - 1) / 2.0) / lens;
+            double u = cos(t) * x - sin(t) * y, v = sin(t) * x + cos(t) * y, z = cos(a) + u * sin(a);
+            double su = (u * cos(a) - sin(a)) / z, sv = v / z, c = tx + k * su, r = 235 + k * sv;
+            double fall = (lit - hypot(su, sv)) / 0.02 + 0.5;
+            fall = fall < 0 ? 0 : fall > 1 ? 1 : fall;
+            fall *= dark && c < tx + side * k * tan(a * side) && r > 235 ? 0.08 : 1;
+            P.px[(size_t)j * P.w + i] = (float)(fall * (800 + 200 * scene(c, r)) + 16 * (urand() - 0.5));
+        }
+    }
+    for (int j = 0; j < WH; j++) {
+        for (int i = 0; i < WW; i++) {
+            double c = i - WW / 2.0, r = j - WH / 2.0, m = 1 + barrel * (c * c + r * r) / (WW * WW / 4.0);
+            double v = 110 + 25 * scene(WW / 2.0 + c * m, WH / 2.0 + r * m);
+            v *= dark && i < tx + side * k * tan(a * side) && j > 235 ? 0.08 : 1;
+            W.px[j * WW + i] = (float)(v + 4 * (urand() - 0.5));
+        }
+    }
+    cm_reg_result_t *res = calloc(1, sizeof(*res));
+    cm_arm_line_t line = {0};
+    int rc = cm_register(&P, &W, w, h, res);
+    double err = 99;
+    if (rc == 0 && cm_arm_line(res, w, h, WW, WH, 9.8, lens, &line) == 0) {
+        err = 0;
+        for (int d = -300; d <= 300; d += 100) {
+            double c, r;
+            if (line.side) {
+                c = line.col[0] + line.col[1] * d;
+                r = line.row[0] + line.row[1] * d;
+            } else {
+                cm_warp_apply(&res->warp, (w - 1) / 2.0, (h - 1) / 2.0 + d, &c, &r);
+                c += d * 0.18 * sin(t);   // that path keeps the raw column, not the slit's tilt
+            }
+            err = fmax(err, hypot(c - tx, r - (235 + 0.18 * d / cos(t))));
+        }
+    }
+    if (lit < 0.1) {   // hardly anything lit: must be refused
+        int ok = rc != 0;
+        printf("arm %-28s %s  %s\n", name, ok ? "PASS" : "FAIL", res->error);
+        free(res);
+        cm_img_free(&P);
+        cm_img_free(&W);
+        return ok;
+    }
+    // With an undistorted webcam it must be right to 2 pixels; distortion is not modelled.
+    int ok = rc == 0 && line.side == (arm > 0 ? side : 0) && err < (barrel > 0 ? 8 : 2);
+    printf("arm %-28s %s  side %d, match %.3f, slit line error %.2f px %s\n", name, ok ? "PASS" : "FAIL", line.side,
+           res->ncc, err, res->error);
+    free(res);
+    cm_img_free(&P);
+    cm_img_free(&W);
+    return ok;
+}
+
 static int test_transpose(int bits)
 {
     enum { TW = 136, TH = 72 };
@@ -198,6 +269,18 @@ int main(void)
     }
     free(px);
     cm_img_free(&W);
+    ok &= test_arm(9.8, 1, 0, 0, 320, 0, 9, false, "right, 1280x800");
+    ok &= test_arm(9.8, -1, 0, 1.5, 325, 0, 9, false, "left, 1280x800, tilted");
+    ok &= test_arm(9.8, 1, 1, 0, 310, 0, 9, false, "right, 800x1280");
+    ok &= test_arm(9.8, -1, 1, -2, 330, 0, 9, false, "left, 800x1280, tilted");
+    ok &= test_arm(9.8, -1, 1, 0, 360, 0, 9, false, "left, webcam 40 px off");
+    ok &= test_arm(9.8, 1, 1, 0, 320, 0.03, 9, false, "right, webcam distortion");
+    ok &= test_arm(0, 1, 1, 0, 340, 0, 9, false, "straight, nothing to correct");
+    ok &= test_arm(9.8, 1, 1, 0, 320, 0, 0.18, false, "right, partly lit");
+    ok &= test_arm(9.8, -1, 1, 1.5, 325, 0, 0.18, false, "left, partly lit, tilted");
+    ok &= test_arm(9.8, 1, 0, 0, 325, 0, 0.18, false, "right, 1280x800, partly lit");
+    ok &= test_arm(9.8, 1, 1, 0, 320, 0, 9, true, "right, scene partly black");
+    ok &= test_arm(9.8, 1, 1, 0, 320, 0, 0.09, false, "right, dark frame refused");
     printf(ok ? "all passed\n" : "SOME FAILED\n");
     return ok ? 0 : 1;
 }

@@ -32,6 +32,7 @@ typedef struct {
     uint16_t webcam_w, webcam_h;      // webcam frame size it was made with
     float ncc, overlap, scale, rotation_deg;
     bool mirrored;
+    cm_arm_line_t arm;                // side != 0: where the slit falls, for an angled telescope arm
     uint32_t exposure_us;
     char time[24];
 } cal_registration_t;
@@ -109,9 +110,12 @@ esp_err_t calibration_save_window(int x0, int y0, int x1, int y1);
 // frame centre, the orientation to the menuconfig default.
 esp_err_t calibration_clear(const char *what);
 
+// True if the registration found the camera looking past the slit along an angled arm.
+bool calibration_arm_angled(void);
 // Raw column of the slit at raw row y.
 double calibration_slit_x(double y);
-// Webcam pixel that sees the same point as raw row y of the hyperspectral frame.
+// Webcam pixel that sees the same point as raw row y of the hyperspectral frame. With an angled
+// telescope arm it comes from the registration's arm line and the slit section is not used.
 // False if there is no registration.
 bool calibration_webcam_point(double y, double *col, double *row);
 // Best guess of the wavelength map before a wavelength scan, as nm at column x0 plus nm_per_px

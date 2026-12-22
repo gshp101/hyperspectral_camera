@@ -77,7 +77,8 @@
   match the webcam, and works out which webcam pixel sees each row of the slit. Keep everything still
   until it is done (a minute or two). Do this first whenever the camera has been moved.</p>
   <button id="calReg">Take registration snapshot</button>
-  <p><b>2. Slit position</b> (optional). With the grating still out, put the slit back and light it
+  <p><b>2. Slit position</b> (optional; not needed with the angled telescope arm of the printed parts,
+  which step 1 corrects for). With the grating still out, put the slit back and light it
   evenly. Without this the slit is taken to be at the centre of the hyperspectral camera frame.</p>
   <button id="calSlit">Find slit</button>
   or set it by hand: column <input id="slitX" type="number" step="0.1" min="0" max="2027" style="width:6em">
@@ -227,7 +228,8 @@ function placeBand() {
 }
 function showCal() {
   document.getElementById('slitNote').textContent = cal.registration
-    ? `Green line: where the slit falls (registered ${cal.registration.time}, match ${cal.registration.ncc}).`
+    ? `Green line: where the slit falls (registered ${cal.registration.time}, match ${cal.registration.ncc}` +
+      (cal.registration.arm_side ? ', corrected for the angled telescope arm).' : ').')
     : 'No registration yet: scans use the centre column of the webcam.';
   if (document.activeElement !== document.getElementById('slitX'))
     document.getElementById('slitX').value = cal.slit.x.toFixed(1);

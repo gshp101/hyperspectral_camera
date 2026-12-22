@@ -29,6 +29,12 @@ static void set_err(char *dst, int len, const char *msg)
     snprintf(dst, len, "%s", msg);
 }
 
+static int cmp_float(const void *a, const void *b)
+{
+    float x = *(const float *)a, y = *(const float *)b;
+    return x < y ? -1 : x > y;
+}
+
 // ---- Images ----
 
 bool cm_img_alloc(cm_img_t *img, int w, int h, double scale, double offset)
@@ -970,9 +976,8 @@ static bool refine_fine(const cm_img_t *picam, const cm_img_t *webcam, int kp, i
     return ok;
 }
 
-int cm_register(const cm_img_t *picam, const cm_img_t *webcam, double raw_w, double raw_h, cm_reg_result_t *out)
+static int register_search(const cm_img_t *picam, const cm_img_t *webcam, double raw_w, double raw_h, cm_reg_result_t *out)
 {
-    memset(out, 0, sizeof(*out));
     cm_img_t ps = {0}, ws = {0};
     int rc = -1;
     int kp = (int)ceil(fmax(picam->w, picam->h) / (double)FM_N);
@@ -1010,7 +1015,12 @@ int cm_register(const cm_img_t *picam, const cm_img_t *webcam, double raw_w, dou
         cm_reg_result_t *alt = calloc(1, sizeof(*alt));
         if (alt && patch_start(picam, &ws, raw_w, raw_h, &alt->warp) > 0.3 && refine_fine(picam, webcam, kp, kw, alt) &&
             alt->ncc >= PS_MIN_NCC) {
-            *out = *alt;
+            out->warp = alt->warp;
+            out->ncc = alt->ncc;
+            out->overlap = alt->overlap;
+            out->scale = alt->scale;
+            out->rotation_deg = alt->rotation_deg;
+            out->mirrored = alt->mirrored;
         }
         free(alt);
     }
@@ -1026,10 +1036,8 @@ done:
     return rc;
 }
 
-int cm_register_from(const cm_img_t *picam, const cm_img_t *webcam, const cm_warp_t *start, cm_reg_result_t *out)
+static int register_near(const cm_img_t *picam, const cm_img_t *webcam, cm_reg_result_t *out)
 {
-    memset(out, 0, sizeof(*out));
-    out->warp = *start;
     int kp = (int)ceil(fmax(picam->w, picam->h) / (double)FM_N);
     int kw = (int)ceil(fmax(webcam->w, webcam->h) / (double)FM_N);
     if (!refine_fine(picam, webcam, kp, kw, out)) {
@@ -1040,6 +1048,175 @@ int cm_register_from(const cm_img_t *picam, const cm_img_t *webcam, const cm_war
         return -1;
     }
     return 0;
+}
+
+// ---- Lit part of the frame ----
+
+#define LIT_BLOCK 10          // picam image pixels per block side
+#define LIT_MIN 0.04          // smallest usable share of the frame
+#define LIT_SMALL 0.15        // below this share, chance matches are likelier: ask for a better one
+#define LIT_SMALL_NCC 0.8
+#define LIT_GOOD_NCC 0.8      // good enough not to try again with more of the picture
+
+// Cuts out the largest rectangle of the picam image that is lit. Dark blocks count as unlit only
+// when they reach the edge of the frame through other dark blocks, so dark things in the middle
+// of the scene stay in. level: what counts as dark, relative to the bright parts. *x0, *y0: its corner in image pixels.
+static bool lit_part(const cm_img_t *P, float level, cm_img_t *cut, int *x0, int *y0)
+{
+    const int w = P->w / LIT_BLOCK, h = P->h / LIT_BLOCK;
+    float *m = CM_ALLOC((size_t)w * h * 4), *sorted = CM_ALLOC((size_t)w * h * 4);
+    int *stack = CM_ALLOC((size_t)w * h * sizeof(int)), *run = calloc(w ? w : 1, sizeof(int));
+    bool *dark = calloc((size_t)w * h + 1, 1);
+    bool ok = false;
+    *x0 = *y0 = 0;
+    if (!m || !sorted || !stack || !run || !dark) {
+        goto done;
+    }
+    for (int j = 0; j < h; j++) {
+        for (int i = 0; i < w; i++) {
+            float s = 0;
+            for (int y = 0; y < LIT_BLOCK; y++) {
+                const float *p = P->px + (size_t)(j * LIT_BLOCK + y) * P->w + i * LIT_BLOCK;
+                for (int x = 0; x < LIT_BLOCK; x++) {
+                    s += p[x];
+                }
+            }
+            m[j * w + i] = sorted[j * w + i] = s;
+        }
+    }
+    qsort(sorted, (size_t)w * h, sizeof(float), cmp_float);
+    level *= sorted[(size_t)w * h * 95 / 100];
+    int n = 0;
+    for (int j = 0; j < h; j++) {
+        for (int i = 0; i < w; i++) {
+            if ((i == 0 || j == 0 || i == w - 1 || j == h - 1) && m[j * w + i] < level) {
+                dark[j * w + i] = true;
+                stack[n++] = j * w + i;
+            }
+        }
+    }
+    while (n) {
+        int o = stack[--n], i = o % w, j = o / w;
+        const int nb[4] = {i > 0 ? o - 1 : -1, i < w - 1 ? o + 1 : -1, j > 0 ? o - w : -1, j < h - 1 ? o + w : -1};
+        for (int k = 0; k < 4; k++) {
+            if (nb[k] >= 0 && !dark[nb[k]] && m[nb[k]] < level) {
+                dark[nb[k]] = true;
+                stack[n++] = nb[k];
+            }
+        }
+    }
+    // Largest rectangle without a dark block: for each bottom row, widen from every column.
+    int best = 0, bx = 0, by = 0, bw = 0, bh = 0;
+    for (int j = 0; j < h; j++) {
+        for (int i = 0; i < w; i++) {
+            run[i] = dark[j * w + i] ? 0 : run[i] + 1;
+        }
+        for (int i = 0; i < w; i++) {
+            int top = run[i];
+            for (int e = i; e < w && top > 0; e++) {
+                top = run[e] < top ? run[e] : top;
+                if (top * (e - i + 1) > best) {
+                    best = top * (e - i + 1);
+                    bx = i;
+                    by = j - top + 1;
+                    bw = e - i + 1;
+                    bh = top;
+                }
+            }
+        }
+    }
+    if (best > 0.97 * w * h) {   // all of it, down to the last pixel
+        ok = img_copy(P, cut);
+        goto done;
+    }
+    // The blocks along the edge may be half lit: leave one out on each side that is not the frame's.
+    int l = bx > 0, r = bx + bw < w, t = by > 0, b = by + bh < h;
+    bx += l;
+    by += t;
+    bw -= l + r;
+    bh -= t + b;
+    if (bw < 4 || bh < 4) {
+        bw = bh = 0;
+    }
+    *x0 = bx * LIT_BLOCK;
+    *y0 = by * LIT_BLOCK;
+    ok = cm_img_alloc(cut, bw * LIT_BLOCK, bh * LIT_BLOCK, P->scale, P->offset) || bw == 0;
+    for (int j = 0; j < cut->h && ok; j++) {
+        memcpy(cut->px + (size_t)j * cut->w, P->px + (size_t)(j + *y0) * P->w + *x0, cut->w * sizeof(float));
+    }
+done:
+    free(m);
+    free(sorted);
+    free(stack);
+    free(run);
+    free(dark);
+    return ok;
+}
+
+// Registers the lit part of the picam image and moves the map to whole-frame coordinates.
+static int register_part(const cm_img_t *picam, const cm_img_t *webcam, const cm_warp_t *start, float level,
+                         cm_reg_result_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    cm_img_t cut = {0};
+    int x0, y0, rc = -1;
+    if (!lit_part(picam, level, &cut, &x0, &y0)) {
+        set_err(out->error, sizeof(out->error), "out of memory");
+        cm_img_free(&cut);
+        return -1;
+    }
+    out->lit = (double)cut.w * cut.h / ((double)picam->w * picam->h);
+    out->x0 = x0 * picam->scale;
+    out->y0 = y0 * picam->scale;
+    out->x1 = out->x0 + cut.w * picam->scale;
+    out->y1 = out->y0 + cut.h * picam->scale;
+    if (out->lit < LIT_MIN) {
+        snprintf(out->error, sizeof(out->error), "only %.0f%% of the camera picture is lit; add light and check the lenses",
+                 out->lit * 100);
+    } else if (start) {
+        out->warp = *start;
+        out->warp.cx -= out->x0;
+        out->warp.cy -= out->y0;
+        rc = register_near(&cut, webcam, out);
+    } else {
+        rc = register_search(&cut, webcam, cut.w * picam->scale, cut.h * picam->scale, out);
+    }
+    if (rc == 0 && out->lit < LIT_SMALL && out->ncc < LIT_SMALL_NCC) {
+        snprintf(out->error, sizeof(out->error), "only %.0f%% of the camera picture is lit, too little to trust the match (%.2f)",
+                 out->lit * 100, out->ncc);
+        rc = -1;
+    }
+    out->warp.cx += out->x0;
+    out->warp.cy += out->y0;
+    cm_img_free(&cut);
+    return rc;
+}
+
+static int register_lit(const cm_img_t *picam, const cm_img_t *webcam, const cm_warp_t *start, cm_reg_result_t *out)
+{
+    // Half as bright leaves out the soft edge of the lenses' picture, whose falling light spoils the
+    // match. Should that not match well, the dark part may have been the scene: keep more of it.
+    int rc = register_part(picam, webcam, start, 0.5f, out);
+    if (rc == 0 && out->ncc >= LIT_GOOD_NCC) {
+        return 0;
+    }
+    cm_reg_result_t *more = calloc(1, sizeof(*more));
+    if (more && register_part(picam, webcam, start, 0.1f, more) == 0 && (rc != 0 || more->ncc > out->ncc)) {
+        *out = *more;
+        rc = 0;
+    }
+    free(more);
+    return rc;
+}
+
+int cm_register(const cm_img_t *picam, const cm_img_t *webcam, double raw_w, double raw_h, cm_reg_result_t *out)
+{
+    return register_lit(picam, webcam, NULL, out);
+}
+
+int cm_register_from(const cm_img_t *picam, const cm_img_t *webcam, const cm_warp_t *start, cm_reg_result_t *out)
+{
+    return register_lit(picam, webcam, start, out);
 }
 
 // ---- Camera orientation ----
@@ -1124,13 +1301,67 @@ void cm_warp_reorient(const cm_warp_t *w, double raw_w, double raw_h, cm_orient_
     }
 }
 
-// ---- Slit ----
+// ---- Angled telescope arm ----
 
-static int cmp_float(const void *a, const void *b)
+int cm_arm_line(const cm_reg_result_t *reg, double raw_w, double raw_h, double webcam_w, double webcam_h, double arm_deg,
+                double lens_px, cm_arm_line_t *out)
 {
-    float x = *(const float *)a, y = *(const float *)b;
-    return x < y ? -1 : x > y;
+    memset(out, 0, sizeof(*out));
+    const double cx = (raw_w - 1) / 2, cy = (raw_h - 1) / 2;
+    const double t = reg->rotation_deg * M_PI / 180, ct = cos(t), st = sin(t);
+    double col, row;
+    cm_warp_apply(&reg->warp, cx, cy, &col, &row);
+    double best = fabs(col - webcam_w / 2);   // no arm angle: the slit is at the frame centre
+    out->cy = cy;
+    for (int side = -1; side <= 1 && arm_deg > 0; side += 2) {
+        const double a = arm_deg * M_PI / 180, ca = cos(a), sa = side * sin(a);
+        // The camera's picture, seen from along the telescope, is an affine copy of the webcam's
+        // (both look the same way). Fit that over the matched part; the slit is at its origin.
+        double H[9] = {0}, bc[3] = {0}, br[3] = {0}, H2[9];
+        int n = 0;
+        for (int j = 0; j <= 16; j++) {
+            for (int i = 0; i <= 16; i++) {
+                double x = reg->x0 + i / 16.0 * (reg->x1 - 1 - reg->x0), y = reg->y0 + j / 16.0 * (reg->y1 - 1 - reg->y0);
+                cm_warp_apply(&reg->warp, x, y, &col, &row);
+                if (col < 0 || row < 0 || col > webcam_w - 1 || row > webcam_h - 1) {
+                    continue;
+                }
+                // Upright camera direction (small tilt taken out), turned by the arm angle.
+                double u = (ct * (x - cx) - st * (y - cy)) / lens_px, v = (st * (x - cx) + ct * (y - cy)) / lens_px;
+                double z = ca + u * sa;
+                if (z < 0.2) {
+                    continue;
+                }
+                const double p[3] = {1, (u * ca - sa) / z, v / z};
+                for (int k = 0; k < 3; k++) {
+                    for (int l = 0; l < 3; l++) {
+                        H[3 * k + l] += p[k] * p[l];
+                    }
+                    bc[k] += p[k] * col;
+                    br[k] += p[k] * row;
+                }
+                n++;
+            }
+        }
+        memcpy(H2, H, sizeof(H));
+        if (n < 30 || !solve(H, bc, 3) || !solve(H2, br, 3)) {
+            return -1;
+        }
+        if (fabs(bc[0] - webcam_w / 2) < best) {
+            best = fabs(bc[0] - webcam_w / 2);
+            out->side = side;
+            // Grating in: the slit's centre wavelength is on the camera axis, and raw row y sees the
+            // slit at height (y - cy) / cos(tilt).
+            out->col[0] = bc[0];
+            out->row[0] = br[0];
+            out->col[1] = bc[2] / (ct * lens_px);
+            out->row[1] = br[2] / (ct * lens_px);
+        }
+    }
+    return 0;
 }
+
+// ---- Slit ----
 
 static float median(float *v, int n)
 {

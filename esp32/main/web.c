@@ -752,9 +752,9 @@ static esp_err_t calibration_get_handler(httpd_req_t *req)
     if (r->valid) {
         n += snprintf(body + n, size - n,
                       ",\"registration\":{\"time\":\"%s\",\"ncc\":%.3f,\"overlap\":%.2f,\"scale\":%.4f,"
-                      "\"rotation_deg\":%.2f,\"mirrored\":%s,\"webcam_size\":[%u,%u]},\"slit_line\":[",
+                      "\"rotation_deg\":%.2f,\"mirrored\":%s,\"arm_side\":%d,\"webcam_size\":[%u,%u]},\"slit_line\":[",
                       r->time, r->ncc, r->overlap, r->scale, r->rotation_deg, r->mirrored ? "true" : "false",
-                      r->webcam_w, r->webcam_h);
+                      r->arm.side, r->webcam_w, r->webcam_h);
         // Where the slit falls on the viewfinder: 9 points from the top to the bottom window row.
         for (int k = 0; k <= 8; k++) {
             double col, row, y = c->win_y0 + (c->win_y1 - 1 - c->win_y0) * k / 8.0;
@@ -897,6 +897,9 @@ static esp_err_t calibrate_slit_post(httpd_req_t *req)
     char v[24];
     if (!query_param(req, "x", v, sizeof(v))) {
         return send_json(req, "400 Bad Request", "{\"error\":\"x missing\"}");
+    }
+    if (calibration_arm_angled()) {
+        return send_json(req, "409 Conflict", "{\"error\":\"not used: the registration worked out the slit for the angled arm\"}");
     }
     const calibration_t *cal = calibration_get();
     cal_slit_t slit = {.x = strtod(v, NULL), .cy = cal->raw_h / 2.0, .measured = false};

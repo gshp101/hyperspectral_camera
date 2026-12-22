@@ -7,6 +7,7 @@
 #include <time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -349,6 +350,11 @@ static void do_registration(void)
         .mirrored = res->mirrored,
         .exposure_us = fr.exposure_us,
     };
+    const double lens_px = CONFIG_HSI_CAM_LENS_TENTHS_MM * 100.0 / hsi_sensor_pixel_um(hsi_camera_sensor());
+    if (cm_arm_line(res, fr.width, fr.height, ww, wh, CONFIG_HSI_ARM_ANGLE_TENTHS / 10.0, lens_px, &reg.arm) != 0) {
+        fail("the two pictures overlap too little to place the slit; aim the webcam along the telescope and try again");
+        goto end;
+    }
     now_str(reg.time, sizeof(reg.time));
     cal_orientation_t co = {.measured = true, .orient = orient, .tilt_deg = res->rotation_deg};
     strlcpy(co.time, reg.time, sizeof(co.time));
@@ -365,17 +371,30 @@ static void do_registration(void)
     int turns;
     bool mirrored;
     cm_orient_turns(orient, &turns, &mirrored);
-    char note[96], tip[200] = "";
+    char note[96], tip[200] = "", place[260];
     exposure_note(p995, sat, note, sizeof(note));
+    int pl = reg.arm.side ? snprintf(place, sizeof(place), " Corrected for the telescope arm's %.1f deg to the %s.",
+                                     CONFIG_HSI_ARM_ANGLE_TENTHS / 10.0, reg.arm.side > 0 ? "right" : "left")
+                          : snprintf(place, sizeof(place), " No arm angle found.");
+    const double off = (c0 + c1) / 2 - ww / 2.0;
+    if (fabs(off) > 0.1 * ww) {
+        pl += snprintf(place + pl, sizeof(place) - pl, " Warning: the slit is %.0f px from the middle of the webcam picture; "
+                       "check the webcam points along the telescope.", fabs(off));
+    }
+    if (res->lit < 0.25) {
+        snprintf(place + pl, sizeof(place) - pl, " Warning: only %.0f%% of the frame was lit, so the slit line may be off.",
+                 res->lit * 100);
+    }
     if (turn) {
         snprintf(tip, sizeof(tip), " This is a new orientation: frames are now %ux%u, window %u,%u-%u,%u. Take the slit, smile "
                  "and wavelength shots again.", cal->raw_w, cal->raw_h, cal->win_x0, cal->win_y0, cal->win_x1, cal->win_y1);
     }
-    char msg[640];
+    char msg[900];
     snprintf(msg, sizeof(msg),
              "Camera orientation: its picture is turned %d deg clockwise%s to stand upright, tilt left %.1f deg.%s "
-             "Registered: match %.2f, %.3f webcam px per camera px. The slit runs from webcam (%.0f,%.0f) to (%.0f,%.0f).%s",
-             90 * turns, mirrored ? " after mirroring" : "", reg.rotation_deg, tip, reg.ncc, reg.scale, c0, r0, c1, r1, note);
+             "Registered: match %.2f, %.3f webcam px per camera px. The slit runs from webcam (%.0f,%.0f) to (%.0f,%.0f).%s%s",
+             90 * turns, mirrored ? " after mirroring" : "", reg.rotation_deg, tip, reg.ncc, reg.scale, c0, r0, c1, r1, place,
+             note);
     strlcpy(s_st.message, msg, sizeof(s_st.message));
     s_st.state = CALSTATE_DONE;
 end:
@@ -413,6 +432,11 @@ static void do_slit(void)
     int p995;
     float sat;
     cm_img_t P = {0};
+    if (calibration_arm_angled()) {
+        fail("not needed: with the angled telescope arm the slit is out of the camera's view while the grating is out. The "
+             "registration snapshot already worked out where it falls");
+        return;
+    }
     if (capture_exposed(s_req_exposure, 0, 0, hsi_camera_width(), hsi_camera_height(), &fr, &p995, &sat) != ESP_OK) {
         fail("camera capture failed");
         return;

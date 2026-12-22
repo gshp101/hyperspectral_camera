@@ -68,6 +68,26 @@ menu "Hyperspectral scanner"
         config HSI_CAM_ROTATE_180
             bool "Rotate image 180 degrees (as the Pi scanner did)"
             default y
+            help
+                Only the starting point. The registration shot (slit and grating
+                out) finds how the camera is really mounted, quarter turns and
+                mirroring included, and calibration.json keeps it.
+        config HSI_ARM_ANGLE_TENTHS
+            int "Telescope arm angle, tenths of a degree (0 = straight)"
+            range 0 600
+            default 98
+            help
+                Angle between the spectrometer camera's axis and the telescope
+                arm: the grating's diffraction angle, 9.8 degrees for the
+                printed parts (300 lines/mm, 550 nm in the middle; dev in
+                stl/src/common.scad). With the grating out the camera looks
+                past the slit by this much, and the registration shot corrects
+                for it. It finds the side by itself, and whether there is an
+                angle at all.
+        config HSI_CAM_LENS_TENTHS_MM
+            int "Spectrometer camera lens focal length, tenths of a millimetre"
+            range 10 2000
+            default 160
         config HSI_MIPI_LDO_CHAN
             int "Internal LDO channel for the MIPI PHY"
             default 3

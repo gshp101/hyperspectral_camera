@@ -49,8 +49,16 @@ def slit_x(cal, y):
     return s['x'] + s.get('dxdy', 0.0) * (np.asarray(y, float) - s['cy'])
 
 
+def print_orientation(cal):
+    o = cal.get('orientation')
+    if o:
+        print('camera orientation %s: picture turned %d deg clockwise%s, tilt left %.2f deg' % (
+            o.get('time', ''), o['turned_deg'], ' after mirroring' if o.get('mirrored') else '', o.get('tilt_deg', 0)))
+
+
 def check_registration(cal, reg_json, jpg, out_png):
     from PIL import Image, ImageDraw
+    print_orientation(cal)
     reg = cal['registration']
     raw, meta = load(reg_json)
     luma = raw[0::2, 0::2].astype(float) + raw[0::2, 1::2] + raw[1::2, 0::2] + raw[1::2, 1::2]
@@ -80,7 +88,11 @@ def check_registration(cal, reg_json, jpg, out_png):
     d = ImageDraw.Draw(img)
     win = cal.get('window', {'ul': [466, 198], 'lr': [738, 786]})
     ys = np.linspace(win['ul'][1], win['lr'][1] - 1, 20)
-    c, r = warp(reg, slit_x(cal, ys), ys)
+    arm = reg.get('arm')
+    if arm:
+        c, r = (arm[k][0] + arm[k][1] * (ys - arm['cy']) for k in ('col', 'row'))
+    else:
+        c, r = warp(reg, slit_x(cal, ys), ys)
     d.line(list(zip(c, r)), fill=(0, 255, 0), width=2)
     img.save(out_png)
     print('registration %s: match %.3f, %.4f webcam px per raw px, rotated %.2f deg%s' % (

@@ -52,15 +52,66 @@ typedef struct {
     double scale;             // webcam pixels per picam raw pixel
     double rotation_deg;      // rotation of the picam image on the webcam image
     bool mirrored;
-    char error[80];
+    double x0, y0, x1, y1;    // part of the frame that was lit and matched, in raw pixels
+    double lit;               // its share of the frame
+    char error[96];
 } cm_reg_result_t;
 
 // picam: hyperspectral camera luminance (for example the 2x2 sums: scale 2, offset 0.5).
+// Black level taken out, so that unlit parts of the frame are near 0: only the largest rectangle
+// the lenses light is matched (its edge would otherwise pass for part of the scene).
 // webcam: webcam luminance at full size (scale 1, offset 0).
 // Finds rotation, scale, mirror and shift with a Fourier-Mellin search, then refines an
 // affine and then a quadratic map by Gauss-Newton on the image intensities.
 // Returns 0 on success; on failure out->error says why.
+// When that search fails (it needs the hyperspectral camera to see a good part of the webcam's
+// view), the picam image is tried as a small patch: every quarter turn, mirrored or not, over
+// a range of sizes and small tilts, everywhere on the webcam image.
 int cm_register(const cm_img_t *picam, const cm_img_t *webcam, double raw_w, double raw_h, cm_reg_result_t *out);
+// The same without the search: refines from a map that is already close. Fails if the images do
+// not match there.
+int cm_register_from(const cm_img_t *picam, const cm_img_t *webcam, const cm_warp_t *start, cm_reg_result_t *out);
+
+// ---- Camera orientation ----
+
+// How the frame is turned after the sensor's own readout: flips first (done by the sensor), then
+// rows and columns swapped (done in software). Covers every quarter turn, mirrored or not.
+typedef struct {
+    bool transpose, hflip, vflip;
+} cm_orient_t;
+
+int cm_orient_code(cm_orient_t o);            // 0..7: hflip 1, vflip 2, transpose 4
+cm_orient_t cm_orient_from_code(int code);
+// In words of the picture: turned quarter_turns * 90 degrees clockwise, after a left-right
+// mirror if mirrored.
+void cm_orient_turns(cm_orient_t o, int *quarter_turns, bool *mirrored);
+// The orientation that makes the frame upright on the webcam image, given the one in use
+// (now) and the rotation and mirror a registration found with it. *residual_deg: the tilt left
+// over (within 45 degrees), which only turning the camera can take out.
+cm_orient_t cm_orient_correct(cm_orient_t now, double rotation_deg, bool mirrored, double *residual_deg);
+// The registration map for the same camera after changing its orientation (straight-line part
+// only; refine it with cm_register_from). raw_w, raw_h: frame size in the old orientation.
+void cm_warp_reorient(const cm_warp_t *w, double raw_w, double raw_h, cm_orient_t from, cm_orient_t to, cm_warp_t *out);
+
+// ---- Angled telescope arm ----
+
+// The telescope arm is turned from the camera's axis by the grating's diffraction angle. With the
+// grating out the light goes straight on, so the camera looks past the slit and the slit's image
+// misses the sensor. This is where the slit falls on the webcam all the same, worked out from the
+// registration and the arm angle.
+typedef struct {
+    int side;                 // the slit is off the left (-1) or right (1) edge of the frame, or 0:
+                              // the camera looked straight along the telescope, nothing to correct
+    double cy;                // webcam position for raw row y (grating back in) =
+    double col[2], row[2];    // col[0] + col[1] * (y - cy), row[0] + row[1] * (y - cy)
+} cm_arm_line_t;
+
+// reg: a registration of an upright frame (cm_orient_correct done). arm_deg: the arm's angle.
+// lens_px: focal length of the camera lens in raw pixels. The webcam points along the telescope,
+// so of no arm angle, left and right the one that puts the slit nearest the middle of the webcam
+// image is taken. Returns 0, or -1 if the registration gives no usable map.
+int cm_arm_line(const cm_reg_result_t *reg, double raw_w, double raw_h, double webcam_w, double webcam_h, double arm_deg,
+                double lens_px, cm_arm_line_t *out);
 
 // ---- Slit position (optional shot: slit in, grating out) ----
 

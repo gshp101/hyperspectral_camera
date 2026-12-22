@@ -7,6 +7,7 @@
 #include <time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -141,7 +142,7 @@ static esp_err_t capture_exposed(uint32_t req_us, int x0, int y0, int x1, int y1
 
 static esp_err_t save_raw(const char *base, const hsi_frame_t *fr, const char *comment)
 {
-    char path[64], body[448], ts[32];
+    char path[64], body[512], ts[32];
     snprintf(path, sizeof(path), STORAGE_DIR "/%s.%s", base, hsi_frame_ext(fr));
     FILE *f = fopen(path, "wb");
     ESP_RETURN_ON_FALSE(f, ESP_FAIL, TAG, "cannot write %s", path);
@@ -151,9 +152,10 @@ static esp_err_t save_raw(const char *base, const hsi_frame_t *fr, const char *c
     int n = snprintf(body, sizeof(body),
                      "{\"file\":\"%s.%s\",\"format\":\"%s\",\"width\":%u,\"height\":%u,\"bits\":%u,"
                      "\"bayer\":\"%s\",\"exposure_us\":%lu,\"analog_gain\":%.3f,\"test_pattern\":0,"
-                     "\"sensor\":\"%s\",\"mode\":\"%ux%u\",\"time\":\"%s\",\"comment\":\"%s\"}",
+                     "\"sensor\":\"%s\",\"mode\":\"%ux%u\",\"orientation\":%d,\"time\":\"%s\",\"comment\":\"%s\"}",
                      base, hsi_frame_ext(fr), hsi_frame_format(fr), fr->width, fr->height, fr->bits, fr->bayer,
-                     (unsigned long)fr->exposure_us, fr->analog_gain, fr->sensor, fr->width, fr->height, ts, comment);
+                     (unsigned long)fr->exposure_us, fr->analog_gain, fr->sensor, fr->width, fr->height,
+                     cm_orient_code(fr->orient), ts, comment);
     snprintf(path, sizeof(path), STORAGE_DIR "/%s.json", base);
     f = fopen(path, "wb");
     if (f) {
@@ -221,7 +223,9 @@ static esp_err_t webcam_luma(cm_img_t *W, uint16_t *ww, uint16_t *wh)
 static void fail(const char *msg)
 {
     ESP_LOGE(TAG, "%s: %s", calsteps_step_name(s_st.step), msg);
-    strlcpy(s_st.message, msg, sizeof(s_st.message));
+    if (msg != s_st.message) {
+        strlcpy(s_st.message, msg, sizeof(s_st.message));
+    }
     s_st.state = CALSTATE_FAILED;
 }
 
@@ -235,6 +239,28 @@ static void exposure_note(int p995, float sat, char *out, size_t len)
     }
 }
 
+// The hyperspectral camera's half of the registration shot: a frame, saved on the card, and its
+// luminance for cm_register.
+static bool registration_frame(uint32_t exposure_us, hsi_frame_t *fr, cm_img_t *P, int *p995, float *sat)
+{
+    if (capture_exposed(exposure_us, 0, 0, hsi_camera_width(), hsi_camera_height(), fr, p995, sat) != ESP_OK) {
+        fail("camera capture failed");
+        return false;
+    }
+    save_raw("CAL_REG", fr, "registration snapshot, slit and grating out");
+    if (binned_luma(fr, P) != ESP_OK) {
+        fail("out of memory");
+        return false;
+    }
+    return true;
+}
+
+#define MAX_TILT_DEG 30        // further from square than this, a quarter turn is anyone's guess
+#define ORIENT_MIN_MATCH 0.5   // match needed before the camera's orientation is changed
+
+// Finds the map between the cameras and, from it, which way up the hyperspectral camera is
+// mounted. If its frames do not stand upright on the webcam image, the camera is set to turn
+// them, and a second frame checks that it worked and gives the map that is kept.
 static void do_registration(void)
 {
     hsi_frame_t fr;
@@ -242,42 +268,75 @@ static void do_registration(void)
     float sat;
     cm_img_t P = {0}, W = {0};
     uint16_t ww = 0, wh = 0;
-    if (!webcam_connected()) {
-        fail("no webcam connected");
+    const cm_orient_t before = hsi_camera_orientation();
+    cm_orient_t orient = before;
+    cm_reg_result_t *res = calloc(1, sizeof(*res));
+    bool saved = false;
+    if (!res) {
+        fail("out of memory");
         return;
     }
-    if (capture_exposed(s_req_exposure, 0, 0, hsi_camera_width(), hsi_camera_height(), &fr, &p995, &sat) != ESP_OK) {
-        fail("camera capture failed");
-        return;
+    if (!webcam_connected()) {
+        fail("no webcam connected");
+        goto end;
+    }
+    if (!registration_frame(s_req_exposure, &fr, &P, &p995, &sat)) {
+        goto end;
     }
     if (webcam_luma(&W, &ww, &wh) != ESP_OK) {
         fail("no webcam frame");
-        return;
-    }
-    save_raw("CAL_REG", &fr, "registration snapshot, slit and grating out");
-    if (binned_luma(&fr, &P) != ESP_OK) {
-        cm_img_free(&W);
-        fail("out of memory");
-        return;
+        goto end;
     }
     s_st.state = CALSTATE_COMPUTING;
-    cm_reg_result_t *res = calloc(1, sizeof(*res));
-    if (!res) {
-        cm_img_free(&P);
-        cm_img_free(&W);
-        fail("out of memory");
-        return;
-    }
+    strlcpy(s_st.message, "matching the two pictures; this can take a minute or two", sizeof(s_st.message));
     int64_t t0 = esp_timer_get_time();
     int rc = cm_register(&P, &W, fr.width, fr.height, res);
     ESP_LOGI(TAG, "registration took %lld ms: ncc %.3f overlap %.2f scale %.4f rotation %.2f mirrored %d",
              (esp_timer_get_time() - t0) / 1000, res->ncc, res->overlap, res->scale, res->rotation_deg, res->mirrored);
-    cm_img_free(&P);
-    cm_img_free(&W);
     if (rc != 0) {
         fail(res->error);
-        free(res);
-        return;
+        goto end;
+    }
+    double tilt;
+    orient = cm_orient_correct(before, res->rotation_deg, res->mirrored, &tilt);
+    if (fabs(tilt) > MAX_TILT_DEG) {
+        snprintf(s_st.message, sizeof(s_st.message),
+                 "the hyperspectral camera is turned %.0f deg from the webcam, too far from a quarter turn to correct; "
+                 "square it up and take the snapshot again", res->rotation_deg);
+        fail(s_st.message);
+        goto end;
+    }
+    const bool turn = cm_orient_code(orient) != cm_orient_code(before);
+    if (turn) {
+        if (res->ncc < ORIENT_MIN_MATCH) {
+            snprintf(s_st.message, sizeof(s_st.message),
+                     "the camera looks turned %.0f deg%s, but the match is too poor to trust (%.2f, %.1f needed); use a "
+                     "well lit, detailed scene", res->rotation_deg, res->mirrored ? " and mirrored" : "", res->ncc,
+                     ORIENT_MIN_MATCH);
+            fail(s_st.message);
+            goto end;
+        }
+        cm_warp_t start;
+        cm_warp_reorient(&res->warp, fr.width, fr.height, before, orient, &start);
+        cm_img_free(&P);
+        s_st.state = CALSTATE_CAPTURING;
+        if (hsi_camera_set_orientation(orient) != ESP_OK) {
+            fail("the camera did not accept its new orientation");
+            goto end;
+        }
+        if (!registration_frame(fr.exposure_us, &fr, &P, &p995, &sat)) {
+            goto end;
+        }
+        s_st.state = CALSTATE_COMPUTING;
+        double left;
+        if (cm_register_from(&P, &W, &start, res) != 0 || res->ncc < ORIENT_MIN_MATCH ||
+            cm_orient_code(cm_orient_correct(orient, res->rotation_deg, res->mirrored, &left)) != cm_orient_code(orient)) {
+            snprintf(s_st.message, sizeof(s_st.message),
+                     "the camera is turned, but its picture did not come out upright after correcting it (match %.2f). "
+                     "Keep the scanner and the scene still and take the snapshot again", res->ncc);
+            fail(s_st.message);
+            goto end;
+        }
     }
     cal_registration_t reg = {
         .valid = true,
@@ -291,23 +350,80 @@ static void do_registration(void)
         .mirrored = res->mirrored,
         .exposure_us = fr.exposure_us,
     };
-    now_str(reg.time, sizeof(reg.time));
-    free(res);
-    if (calibration_save_registration(&reg) != ESP_OK) {
-        fail("could not write calibration.json");
-        return;
+    const double lens_px = CONFIG_HSI_CAM_LENS_TENTHS_MM * 100.0 / hsi_sensor_pixel_um(hsi_camera_sensor());
+    if (cm_arm_line(res, fr.width, fr.height, ww, wh, CONFIG_HSI_ARM_ANGLE_TENTHS / 10.0, lens_px, &reg.arm) != 0) {
+        fail("the two pictures overlap too little to place the slit; aim the webcam along the telescope and try again");
+        goto end;
     }
+    now_str(reg.time, sizeof(reg.time));
+    cal_orientation_t co = {.measured = true, .orient = orient, .tilt_deg = res->rotation_deg};
+    strlcpy(co.time, reg.time, sizeof(co.time));
+    // The orientation first: the registration is recorded as taken in it.
+    if (calibration_save_orientation(&co) != ESP_OK || calibration_save_registration(&reg) != ESP_OK) {
+        fail("could not write calibration.json");
+        goto end;
+    }
+    saved = true;
     const calibration_t *cal = calibration_get();
     double c0, r0, c1, r1;
     calibration_webcam_point(cal->win_y0, &c0, &r0);
     calibration_webcam_point(cal->win_y1, &c1, &r1);
-    char note[96];
+    int turns;
+    bool mirrored;
+    cm_orient_turns(orient, &turns, &mirrored);
+    char note[96], tip[200] = "", place[260];
     exposure_note(p995, sat, note, sizeof(note));
-    snprintf(s_st.message, sizeof(s_st.message),
-             "Registered: match %.2f, %.3f webcam px per HQ px, rotated %.1f deg%s. The slit runs from webcam "
-             "(%.0f,%.0f) to (%.0f,%.0f).%s",
-             reg.ncc, reg.scale, reg.rotation_deg, reg.mirrored ? ", mirrored" : "", c0, r0, c1, r1, note);
+    int pl = reg.arm.side ? snprintf(place, sizeof(place), " Corrected for the telescope arm's %.1f deg to the %s.",
+                                     CONFIG_HSI_ARM_ANGLE_TENTHS / 10.0, reg.arm.side > 0 ? "right" : "left")
+                          : snprintf(place, sizeof(place), " No arm angle found.");
+    const double off = (c0 + c1) / 2 - ww / 2.0;
+    if (fabs(off) > 0.1 * ww) {
+        pl += snprintf(place + pl, sizeof(place) - pl, " Warning: the slit is %.0f px from the middle of the webcam picture; "
+                       "check the webcam points along the telescope.", fabs(off));
+    }
+    if (res->lit < 0.25) {
+        snprintf(place + pl, sizeof(place) - pl, " Warning: only %.0f%% of the frame was lit, so the slit line may be off.",
+                 res->lit * 100);
+    }
+    if (turn) {
+        snprintf(tip, sizeof(tip), " This is a new orientation: frames are now %ux%u, window %u,%u-%u,%u. Take the slit, smile "
+                 "and wavelength shots again.", cal->raw_w, cal->raw_h, cal->win_x0, cal->win_y0, cal->win_x1, cal->win_y1);
+    }
+    char msg[900];
+    snprintf(msg, sizeof(msg),
+             "Camera orientation: its picture is turned %d deg clockwise%s to stand upright, tilt left %.1f deg.%s "
+             "Registered: match %.2f, %.3f webcam px per camera px. The slit runs from webcam (%.0f,%.0f) to (%.0f,%.0f).%s%s",
+             90 * turns, mirrored ? " after mirroring" : "", reg.rotation_deg, tip, reg.ncc, reg.scale, c0, r0, c1, r1, place,
+             note);
+    strlcpy(s_st.message, msg, sizeof(s_st.message));
     s_st.state = CALSTATE_DONE;
+end:
+    if (!saved) {
+        // Whatever calibration.json says still goes.
+        hsi_camera_set_orientation(calibration_get()->orientation.orient);
+    }
+    cm_img_free(&P);
+    cm_img_free(&W);
+    free(res);
+}
+
+// True if the bright line in a slit shot runs along the rows instead of down the columns.
+static bool slit_is_sideways(const cm_img_t *P)
+{
+    cm_img_t t = {0};
+    if (!cm_img_alloc(&t, P->h, P->w, P->scale, P->offset)) {
+        return false;
+    }
+    for (int j = 0; j < P->h; j++) {
+        for (int i = 0; i < P->w; i++) {
+            t.px[(size_t)i * t.w + j] = P->px[(size_t)j * P->w + i];
+        }
+    }
+    double x, d, c;
+    char err[96];
+    int rc = cm_find_slit(&t, P->w * P->scale / 2, &x, &d, &c, err, sizeof(err));
+    cm_img_free(&t);
+    return rc == 0;
 }
 
 static void do_slit(void)
@@ -316,6 +432,11 @@ static void do_slit(void)
     int p995;
     float sat;
     cm_img_t P = {0};
+    if (calibration_arm_angled()) {
+        fail("not needed: with the angled telescope arm the slit is out of the camera's view while the grating is out. The "
+             "registration snapshot already worked out where it falls");
+        return;
+    }
     if (capture_exposed(s_req_exposure, 0, 0, hsi_camera_width(), hsi_camera_height(), &fr, &p995, &sat) != ESP_OK) {
         fail("camera capture failed");
         return;
@@ -330,6 +451,9 @@ static void do_slit(void)
     double contrast = 0;
     char err[96] = "";
     int rc = cm_find_slit(&P, slit.cy, &slit.x, &slit.dxdy, &contrast, err, sizeof(err));
+    if (rc != 0 && slit_is_sideways(&P)) {
+        strlcpy(err, "the slit runs sideways: the camera has been turned. Take the registration snapshot first", sizeof(err));
+    }
     cm_img_free(&P);
     if (rc != 0) {
         fail(err);

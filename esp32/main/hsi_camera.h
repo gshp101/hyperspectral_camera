@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "calib_math.h"
 
 typedef enum {
     HSI_SENSOR_NONE = 0,
@@ -41,7 +42,8 @@ typedef struct {
 typedef struct {
     const uint8_t *data;           // packed CSI-2 RAW12 (2 pixels in 3 bytes) or RAW10 (4 in 5)
     size_t len;
-    uint16_t width, height;
+    uint16_t width, height;        // as turned by the orientation below
+    cm_orient_t orient;
     uint8_t bits;                  // packing and native bit depth: 12 or 10
     bool mono;                     // true: no colour filter (OV9281)
     uint32_t exposure_us;          // exposure actually applied
@@ -64,8 +66,18 @@ hsi_sensor_t hsi_sensor_from_name(const char *name);   // HSI_SENSOR_NONE if unk
 // Frame size of the sensor in use. Before a sensor is found: the sensor chosen in menuconfig,
 // or the IMX477 when it is set to detect.
 void hsi_sensor_frame_size(hsi_sensor_t sensor, uint16_t *width, uint16_t *height);
+// Frame size of the sensor in use as captures return it: sides swapped when the orientation
+// swaps rows and columns.
 uint16_t hsi_camera_width(void);
 uint16_t hsi_camera_height(void);
+// How captured frames are turned, so that the slit runs along the columns and the spectrum along
+// the rows however the camera is mounted. Starts as the menuconfig choice (180 degrees or none);
+// the registration shot finds the right one and calibration.json keeps it. The sensor does the
+// flips; swapping rows and columns is done here after each frame. Same calling rules as
+// hsi_camera_capture. Without a camera it only sets what hsi_camera_width/height report.
+esp_err_t hsi_camera_set_orientation(cm_orient_t o);
+cm_orient_t hsi_camera_orientation(void);
+cm_orient_t hsi_camera_default_orientation(void);
 // Pixel size in micrometres as the frame sees it (IMX477 binned 2x2: 3.1; OV9281: 3.0).
 float hsi_sensor_pixel_um(hsi_sensor_t sensor);
 bool hsi_camera_mono(void);

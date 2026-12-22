@@ -534,12 +534,43 @@ into `hsi/calibration.json` (created if the card has none) and are used by every
    side and the match is exact only at the distance it was taken. Press **Take registration
    snapshot**. The HQ camera and the webcam each take one frame, and the scanner finds the
    map from HQ camera pixels to webcam pixels (rotation, scale, mirror and shift by a
-   Fourier-Mellin search, then an affine and a quadratic fit to the image intensities). It
+   Fourier-Mellin search, or a patch search when the HQ camera sees only a small part of the
+   webcam's view, then an affine and a quadratic fit to the image intensities). It
    reports how well the two matched (above 0.5 is good), and the viewfinder then shows the
-   slit as a green line. Takes a few seconds.
-2. **Slit position** (optional; grating out, slit in, evenly lit). **Find slit** locates the
+   slit as a green line. Can take a minute or two; keep the scanner and the scene still.
+
+   **Camera orientation.** The same shot finds which way up the hyperspectral camera is mounted
+   compared to the webcam: any quarter turn, clockwise or counterclockwise, mirrored or not.
+   The camera is then set to turn its frames upright, a second frame checks that they are, and
+   the result is kept as `"orientation"` in `calibration.json` and used from the next start-up.
+   Every later step expects this: the slit runs down the columns and the spectrum along the
+   rows. With a quarter turn the frames are taller than wide (800x1280 with the OV9281), in
+   saved files too. The webcam must be the right way up, with the scanner turning left-right
+   across its picture. What is left after the quarter turns is reported as the tilt; over 30
+   degrees the shot is refused. Take this shot first whenever the camera has been remounted.
+   Slit, smile and wavelength results from another orientation are ignored (the page lists
+   them) and have to be taken again, and the scan window keeps its distance from the frame
+   centre, or becomes the whole frame if most of it no longer fits: check it and set it again.
+   **Clear: camera orientation** goes back to the menuconfig setting.
+
+   **Angled telescope arm.** In the printed spectrograph the telescope arm is turned 9.8 degrees
+   from the camera, the grating's diffraction angle. With the grating out the light goes straight
+   on, so the camera looks past the slit, which falls about 2.8 mm off the middle of the sensor
+   and outside the frame. The shot works out from the arm angle and the 16 mm lens (menuconfig:
+   Hyperspectral camera) where the slit falls on the webcam once the grating is back. Of left,
+   right and no angle it takes the one that puts the slit nearest the middle of the webcam
+   picture, so the webcam has to point along the telescope, within about 10 degrees. Webcam lens
+   distortion is not corrected and can move the line a few pixels. If the lenses light only part
+   of the sensor, only that part is matched; too little of it is refused.
+
+   *Check:* the green line should stand upright near the middle of the viewfinder. With slit and
+   grating back in, put a small lamp in the scene and turn the scanner until the lamp is on the
+   green line: its spectrum should then be at its brightest in the camera check, and vanish when
+   the lamp is moved off the line to either side.
+2. **Slit position** (optional; not needed, and refused, with an angled arm; grating out, slit in, evenly lit). **Find slit** locates the
    slit line on the HQ camera frame. Without it the slit is taken to be at the centre column
-   of the frame (1014). It can also be typed in by hand.
+   of the frame. If the line runs sideways, it asks for the registration snapshot first. It can
+   also be typed in by hand.
 3. **Smile** (slit and grating in). Point at a broadband source that fills the slit.
    Daylight (a white card in sun, or the sky) is best, since its absorption lines give sharp
    features to match. A halogen lamp works too. Press **Take smile shot**. Each block of 8
@@ -606,7 +637,9 @@ synthetic images: registrations at several rotations, scales and a mirror, a bla
 that must be refused, smile on spectra with and without absorption lines, the slit, and
 wavelength scans: a tri-phosphor lamp in a few frames of a daylight scene (with smile, Bayer
 colours, noise and a saturated frame), sharper lines, a starting guess 35 nm and 15% off, a
-mercury-only lamp, and a scan without a lamp that must be refused.
+mercury-only lamp, and a scan without a lamp that must be refused. `test_orientation` takes a
+simulated 1280x800 camera mounted in all 8 ways through the registration, the turning of its
+packed frames and the check afterwards.
 
 ## Using it
 
@@ -632,7 +665,7 @@ raw statistics in `X-Raw-*` headers and a focus score in `X-Focus`), `GET /api/w
 `POST /api/calibration/window?ul=466,198&lr=738,786`,
 `POST /api/calibrate/start?step=registration|slit|smile|wavelength&exposure=0` (wavelength also
 takes `angle=30`, 0 = hold still), `GET /api/calibrate/status`, `POST /api/calibrate/cancel`,
-`POST /api/calibrate/slit?x=1014&dxdy=0`, `POST /api/calibrate/clear?what=registration|slit|smile|wavelength`,
+`POST /api/calibrate/slit?x=1014&dxdy=0`, `POST /api/calibrate/clear?what=registration|slit|smile|wavelength|orientation`,
 and the viewfinder stream at `http://<scanner>:81/webcam`. `scan/start` also takes `line=centre`
 and `smile=0` to skip the calibration.
 

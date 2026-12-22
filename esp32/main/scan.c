@@ -283,19 +283,19 @@ static void scan_task(void *arg)
     }
     int hl = snprintf(hdr, hdr_size,
                       "{\"hsiscan\":\"esp32-2\",\"angle\":%.3f,\"exposure_us\":%lu,\"analog_gain\":%.3f,"
-                      "\"sensor\":\"%s\",\"raw_width\":%u,\"raw_height\":%u,\"bayer\":\"%s\",\"mono\":%s,"
+                      "\"sensor\":\"%s\",\"raw_width\":%u,\"raw_height\":%u,\"orientation\":%d,\"bayer\":\"%s\",\"mono\":%s,"
                       "\"sensor_bits\":%u,\"black_level\":%d,"
                       "\"window\":{\"ul\":[%u,%u],\"lr\":[%u,%u]},\"webcam\":[%u,%u],"
                       "\"deg_per_step\":%.5f,\"time\":\"%s\",\"calibration\":\"%s\",\"comment\":\"%s\"",
                       p->angle_deg, (unsigned long)fr.exposure_us, p->analog_gain, fr.sensor, fr.width, fr.height,
-                      fr.bayer, fr.mono ? "true" : "false", fr.bits, HSI_BLACK_LEVEL,
+                      cm_orient_code(fr.orient), fr.bayer, fr.mono ? "true" : "false", fr.bits, HSI_BLACK_LEVEL,
                       x0, y0, x1, y1, wc_w, wc_h, stepper_deg_per_step(), ts, cal, comment);
     if (use_reg) {
         hl += snprintf(hdr + hl, hdr_size - hl,
-                       ",\"line\":\"registered\",\"registration\":{\"time\":\"%s\",\"ncc\":%.3f,"
+                       ",\"line\":\"registered\",\"registration\":{\"time\":\"%s\",\"ncc\":%.3f,\"arm_side\":%d,"
                        "\"slit\":{\"x\":%.2f,\"cy\":%.1f,\"dxdy\":%.5f,\"measured\":%s},"
                        "\"first_row\":[%.2f,%.2f],\"last_row\":[%.2f,%.2f]}",
-                       reg->time, reg->ncc, calib->slit.x, calib->slit.cy, calib->slit.dxdy,
+                       reg->time, reg->ncc, reg->arm.side, calib->slit.x, calib->slit.cy, calib->slit.dxdy,
                        calib->slit.measured ? "true" : "false", pts[0], pts[wh], pts[wh - 1], pts[2 * wh - 1]);
     } else {
         hl += snprintf(hdr + hl, hdr_size - hl, ",\"line\":\"centre_column\"");

@@ -2,7 +2,9 @@
 //
 //   registration  slit and grating OUT. One HQ camera frame and one webcam frame of the same
 //                 detailed scene. Gives the map from HQ camera pixels to webcam pixels, so a
-//                 scan pulls the webcam pixels that see the slit.
+//                 scan pulls the webcam pixels that see the slit. Also finds which way up the
+//                 HQ camera is mounted (any quarter turn, mirrored or not) and sets it to turn
+//                 its frames so that the slit runs down the columns, as every later step expects.
 //   slit          (optional) slit IN, grating OUT, evenly lit. Finds where the slit falls on
 //                 the HQ camera frame. Without it the frame centre is used.
 //   smile         slit and grating IN, pointed at a broadband source (daylight is best).
@@ -31,7 +33,7 @@ typedef struct {
     uint32_t exposure_us;     // exposure used (after auto exposure)
     uint32_t elapsed_ms;
     int frames, frames_expected;   // wavelength scan progress
-    char message[480];        // result or error, in words
+    char message[800];        // result or error, in words
 } calsteps_status_t;
 
 // exposure_us = 0 picks the exposure automatically. angle_deg: the wavelength scan's sweep

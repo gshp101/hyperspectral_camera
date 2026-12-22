@@ -5,10 +5,10 @@
 // thread in the ears. Joe measured 20.1 mm between them (20 nominal), and 9.42 mm for the
 // height of the stock holder.
 //
-// How tall: published 16 mm M12 lenses have a back focal length of 5.75 to 10.8 mm. With the
-// sensor about 1 mm above the board, the back of the lens ends up 7 to 12 mm above the board,
-// so a 14 mm holder still grips at least 2 mm (4 turns) of thread. The printed
-// thread is loose: PTFE tape on the lens, or lens_lock_ring.stl on top, holds the focus.
+// How tall: Joe's lens (18.44 mm long) only just comes into focus at the top of the stock
+// holder, so its back sits about 9.4 mm above the board. At 14 mm this holder overlaps it by
+// about 4.6 mm (9 turns), with a little room to move further out. The printed thread is loose:
+// PTFE tape on the lens, or lens_lock_ring.stl on top, holds the focus.
 //   lens stops on the holder before it focuses  -> lower holder_h
 //   lens is nearly out of the thread at focus   -> raise holder_h
 //

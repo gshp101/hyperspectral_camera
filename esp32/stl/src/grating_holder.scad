@@ -52,7 +52,7 @@ module camera_half() {
             // fingernail / tweezer notch on the top edge to lift the grating out
             translate([-4, (grating_sq+grating_clear)/2 - 1, -pocket_d]) cube([8, 3.5, pocket_d + 5]);
         }
-        // light path: 26 mm square (rounded corners) for the camera's lens holder, 25 mm deep,
+        // light path: 26 mm square (rounded corners) for the camera's lens holder, cam_clear deep,
         // then the aperture up to the grating
         translate([0,0,-eps]) linear_extrude(cam_clear + eps)
             offset(r=1.5) square(cam_hole - 3, center=true);

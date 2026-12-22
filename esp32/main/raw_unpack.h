@@ -62,3 +62,41 @@ static inline void raw_unpack_row(const uint8_t *packed, uint16_t frame_w, uint8
         }
     }
 }
+
+// Swaps rows and columns of a packed frame: pixel (x, y) of src, w x h, goes to (y, x) of dst,
+// h x w. The packing stays the same. w and h must be multiples of 4 (bits 10) or 2 (bits 12).
+// Works in tiles so that PSRAM behind a cache is read and written in short runs.
+static inline void raw_transpose(const uint8_t *src, int w, int h, uint8_t bits, uint8_t *dst)
+{
+    const size_t ss = raw_row_bytes((uint16_t)w, bits), ds = raw_row_bytes((uint16_t)h, bits);
+    const int tile = 64, g = bits == 10 ? 4 : 2, gb = bits == 10 ? 5 : 3;   // pixels and bytes per group
+    for (int ty = 0; ty < h; ty += tile) {
+        for (int tx = 0; tx < w; tx += tile) {
+            for (int y = ty; y < h && y < ty + tile; y += g) {
+                for (int x = tx; x < w && x < tx + tile; x += g) {
+                    const uint8_t *s = src + (size_t)y * ss + x / g * gb;
+                    uint8_t *d = dst + (size_t)x * ds + y / g * gb;
+                    if (bits == 10) {
+                        const uint8_t *s1 = s + ss, *s2 = s1 + ss, *s3 = s2 + ss;
+                        for (int k = 0; k < 4; k++, d += ds) {
+                            d[0] = s[k];
+                            d[1] = s1[k];
+                            d[2] = s2[k];
+                            d[3] = s3[k];
+                            d[4] = (uint8_t)(((s[4] >> (2 * k)) & 3) | ((s1[4] >> (2 * k)) & 3) << 2 |
+                                             ((s2[4] >> (2 * k)) & 3) << 4 | ((s3[4] >> (2 * k)) & 3) << 6);
+                        }
+                    } else {
+                        const uint8_t *s1 = s + ss;
+                        d[0] = s[0];
+                        d[1] = s1[0];
+                        d[2] = (uint8_t)((s[2] & 0x0f) | (s1[2] & 0x0f) << 4);
+                        d[ds] = s[1];
+                        d[ds + 1] = s1[1];
+                        d[ds + 2] = (uint8_t)((s[2] >> 4) | (s1[2] & 0xf0));
+                    }
+                }
+            }
+        }
+    }
+}

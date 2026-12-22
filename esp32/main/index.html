@@ -73,7 +73,9 @@
   <legend>Calibration</legend>
   <p><b>1. Registration.</b> Take the slit and the grating out. Point the scanner at a flat, well lit,
   detailed scene (a poster or a newspaper works) at your usual scanning distance. Both cameras take
-  a snapshot and the scanner works out which webcam pixel sees each row of the slit.</p>
+  a snapshot. The scanner finds which way up the hyperspectral camera is mounted, turns its picture to
+  match the webcam, and works out which webcam pixel sees each row of the slit. Keep everything still
+  until it is done (a minute or two). Do this first whenever the camera has been moved.</p>
   <button id="calReg">Take registration snapshot</button>
   <p><b>2. Slit position</b> (optional). With the grating still out, put the slit back and light it
   evenly. Without this the slit is taken to be at the centre of the hyperspectral camera frame.</p>
@@ -97,6 +99,7 @@
   <button class="calClear" data-what="slit">slit</button>
   <button class="calClear" data-what="smile">smile</button>
   <button class="calClear" data-what="wavelength">wavelength</button>
+  <button class="calClear" data-what="orientation">camera orientation</button>
   <div id="calStatus">idle</div>
 </fieldset>
 
@@ -229,11 +232,14 @@ function showCal() {
   if (document.activeElement !== document.getElementById('slitX'))
     document.getElementById('slitX').value = cal.slit.x.toFixed(1);
   const win = `${cal.sensor} window ${cal.window.ul.join(',')}-${cal.window.lr.join(',')}` +
-    (cal.window.mapped ? ' (moved over from the HQ camera; set it for this sensor)' : '') +
-    (cal.ignored ? `; taken with the other sensor, so ignored: ${cal.ignored}` : '');
+    (cal.window.mapped ? ' (moved over from another sensor or camera orientation; set it again)' : '') +
+    (cal.ignored ? `; taken with another sensor or camera orientation, so ignored: ${cal.ignored}` : '');
+  const o = cal.orientation;
+  const orient = `; camera picture turned ${o.turned_deg}° clockwise${o.mirrored ? ' after mirroring' : ''}` +
+    (o.measured ? ` (found ${o.time}, tilt left ${o.tilt_deg.toFixed(1)}°)` : ' (built-in setting, not measured yet)');
   document.getElementById('calInfo').textContent = (cal.loaded
     ? `calibration ${cal.source}, offset ${cal.webcam_offset.join(', ')}`
-    : 'no calibration.json on the SD card (using built-in window and band)') + '; ' + win;
+    : 'no calibration.json on the SD card (using built-in window and band)') + orient + '; ' + win;
   document.getElementById('setOffset').disabled = !cal.loaded;
 }
 async function loadCalibration() {

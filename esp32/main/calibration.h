@@ -13,6 +13,18 @@
 // of the new sensor (same distance from the frame centre, scaled by pixel size) until it is set
 // again. Load after hsi_camera_init so the sensor is known.
 
+// Camera orientation, found by the registration snapshot: how captured frames are turned so that
+// the slit runs along the columns and the spectrum along the rows. calibration_load gives it to
+// the camera. Every other section records the orientation it was taken in ("orientation" in
+// calibration.json; sections without one are from the menuconfig default) and is ignored in any
+// other, like one from another sensor.
+typedef struct {
+    bool measured;                    // false: the menuconfig default
+    cm_orient_t orient;
+    float tilt_deg;                   // left over after the quarter turns
+    char time[24];
+} cal_orientation_t;
+
 // Registration snapshot (slit and grating out): picam raw pixel -> webcam pixel.
 typedef struct {
     bool valid;
@@ -57,9 +69,10 @@ typedef struct {
 typedef struct {
     bool loaded;                 // true when calibration.json was read
     char sensor[8];              // sensor the raw coordinates below are for ("imx477", "ov9281")
-    uint16_t raw_w, raw_h;       // its frame size
-    bool window_mapped;          // window moved over from another sensor's coordinates
-    char ignored[64];            // sections ignored because another sensor took them, e.g. "smile wavelength"
+    uint16_t raw_w, raw_h;       // its frame size, as turned by the orientation
+    cal_orientation_t orientation;
+    bool window_mapped;          // window moved over from another sensor's or orientation's frame
+    char ignored[64];            // sections taken with another sensor or orientation, e.g. "smile wavelength"
     char source[64];             // pickle the JSON was converted from
     uint16_t win_x0, win_y0, win_x1, win_y1;   // raw window (even numbers)
     int16_t band_top, band_bottom;             // scan band rows on the webcam image
@@ -84,12 +97,16 @@ esp_err_t calibration_set_offset_at(int col, int row);
 // Each of these updates the calibration in memory and writes calibration.json (creating it
 // if there was none). The other fields in the file are kept.
 esp_err_t calibration_save_registration(const cal_registration_t *reg);
+// Sets the camera's orientation (it must accept it) and works out the rest of the calibration
+// again for it: sections taken in another orientation are ignored but stay in the file.
+esp_err_t calibration_save_orientation(const cal_orientation_t *o);
 esp_err_t calibration_save_slit(const cal_slit_t *slit);
 esp_err_t calibration_save_smile(const cal_smile_t *smile);
 esp_err_t calibration_save_wavelength(const cal_wavelength_t *wl);
 // Sets the scan window (raw pixels of this sensor's frame; even numbers, x1/y1 exclusive).
 esp_err_t calibration_save_window(int x0, int y0, int x1, int y1);
-// what = "registration", "slit", "smile" or "wavelength". The slit goes back to the frame centre.
+// what = "registration", "slit", "smile", "wavelength" or "orientation". The slit goes back to the
+// frame centre, the orientation to the menuconfig default.
 esp_err_t calibration_clear(const char *what);
 
 // Raw column of the slit at raw row y.

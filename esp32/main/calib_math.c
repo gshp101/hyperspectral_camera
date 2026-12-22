@@ -8,9 +8,13 @@
 
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #define CM_ALLOC(n) heap_caps_malloc((n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#define CM_YIELD() vTaskDelay(1)   // long searches: let the web server and the idle task run
 #else
 #define CM_ALLOC(n) malloc(n)
+#define CM_YIELD() ((void)0)
 #endif
 
 #ifndef M_PI
@@ -671,10 +675,305 @@ static double gn_refine(cm_warp_t *w, const cm_img_t *T, const cm_img_t *I, int 
     return best_ncc;
 }
 
+// ---- Patch search ----
+// For a hyperspectral camera that sees only a small part of the webcam's view, where the
+// Fourier-Mellin search has too little in common to go on. The picam image is shrunk and turned
+// to each candidate size and orientation, and matched everywhere on the webcam image by
+// normalised cross-correlation.
+
+#define PS_SCALE_MIN 0.05     // webcam pixels per raw pixel
+#define PS_SCALE_MAX 0.32
+#define PS_SCALE_STEP 1.12
+#define PS_TILT_DEG 6.0       // also tried this far either side of square
+#define PS_MIN_SIDE 9         // smallest patch side, pixels of the shrunk webcam image
+#define PS_CANDS 8            // best matches refined
+#define PS_MIN_NCC 0.5        // a refined patch match below this is not believed
+
+typedef struct {
+    double ncc;
+    double rot, scale;        // radians; shrunk webcam pixels per raw pixel
+    double x, y;              // patch centre on the shrunk webcam image
+    int mirror;
+} ps_cand_t;
+
+static void ps_keep(ps_cand_t *best, const ps_cand_t *c)
+{
+    int slot = -1;
+    for (int i = 0; i < PS_CANDS && slot < 0; i++) {
+        // The same match at a neighbouring size or tilt: keep the better.
+        if (best[i].ncc > -1 && best[i].mirror == c->mirror && cos(best[i].rot - c->rot) > 0.9 &&
+            hypot(best[i].x - c->x, best[i].y - c->y) < 6) {
+            slot = i;
+        }
+    }
+    if (slot < 0) {
+        slot = 0;
+        for (int i = 1; i < PS_CANDS; i++) {
+            slot = best[i].ncc < best[slot].ncc ? i : slot;
+        }
+    }
+    if (c->ncc > best[slot].ncc) {
+        best[slot] = *c;
+    }
+}
+
+// Draws the picam image at the given size and orientation as a tw x th patch (its middle, so
+// that a tilted patch is still a full rectangle), zero mean, unit energy.
+static bool ps_draw(const cm_img_t *P, double raw_cx, double raw_cy, double rot, double scale, int mirror, int tw, int th,
+                    cm_img_t *t)
+{
+    t->w = tw;
+    t->h = th;
+    const double c = cos(rot) / scale, sn = sin(rot) / scale;
+    double sum = 0;
+    for (int j = 0; j < th; j++) {
+        for (int i = 0; i < tw; i++) {
+            double u = i - (tw - 1) / 2.0, v = j - (th - 1) / 2.0;
+            double dx = c * u + sn * v, dy = -sn * u + c * v;
+            float x = (float)((raw_cx + (mirror ? -dx : dx) - P->offset) / P->scale);
+            float y = (float)((raw_cy + dy - P->offset) / P->scale);
+            x = x < 0 ? 0 : x > P->w - 1 ? P->w - 1 : x;
+            y = y < 0 ? 0 : y > P->h - 1 ? P->h - 1 : y;
+            bilinear(P->px, P->w, P->h, x, y, &t->px[(size_t)j * tw + i]);
+        }
+    }
+    if (!blur121(t)) {
+        return false;
+    }
+    const size_t n = (size_t)tw * th;
+    for (size_t i = 0; i < n; i++) {
+        sum += t->px[i];
+    }
+    double mean = sum / n, e = 0;
+    for (size_t i = 0; i < n; i++) {
+        t->px[i] -= (float)mean;
+        e += (double)t->px[i] * t->px[i];
+    }
+    if (e <= 1e-9 * (mean * mean * n + 1)) {
+        return false;
+    }
+    float k = (float)(1 / sqrt(e));
+    for (size_t i = 0; i < n; i++) {
+        t->px[i] *= k;
+    }
+    return true;
+}
+
+// W must fit in FM_N. best[PS_CANDS] must start with ncc = -1. Returns -1 when out of memory.
+static int patch_search(const cm_img_t *picam, const cm_img_t *W, double raw_w, double raw_h, const double *tilts,
+                        int ntilts, ps_cand_t *best)
+{
+    const size_t n2 = (size_t)FM_N * FM_N;
+    const int sw = W->w + 1;
+    float *wr = CM_ALLOC(n2 * 4), *wi = CM_ALLOC(n2 * 4), *tr = CM_ALLOC(n2 * 4), *ti = CM_ALLOC(n2 * 4);
+    double *s1 = CM_ALLOC((size_t)sw * (W->h + 1) * sizeof(double)), *s2 = CM_ALLOC((size_t)sw * (W->h + 1) * sizeof(double));
+    cm_img_t t = {0}, ps = {0};
+    int rc = -1, ps_k = 0;
+    if (!wr || !wi || !tr || !ti || !s1 || !s2 || !cm_img_alloc(&t, FM_N, FM_N, 1, 0)) {
+        goto done;
+    }
+    fft_init();
+    double mean = 0, var = 0;
+    for (int i = 0; i < W->w * W->h; i++) {
+        mean += W->px[i];
+    }
+    mean /= (double)W->w * W->h;
+    memset(wr, 0, n2 * 4);
+    memset(wi, 0, n2 * 4);
+    for (int i = 0; i < sw; i++) {
+        s1[i] = s2[i] = 0;
+    }
+    for (int j = 0; j < W->h; j++) {   // running sums, for the brightness and contrast under the patch
+        double a = 0, b = 0;
+        s1[(size_t)(j + 1) * sw] = s2[(size_t)(j + 1) * sw] = 0;
+        for (int i = 0; i < W->w; i++) {
+            double v = W->px[(size_t)j * W->w + i] - mean;
+            wr[(size_t)j * FM_N + i] = (float)v;
+            a += v;
+            b += v * v;
+            s1[(size_t)(j + 1) * sw + i + 1] = s1[(size_t)j * sw + i + 1] + a;
+            s2[(size_t)(j + 1) * sw + i + 1] = s2[(size_t)j * sw + i + 1] + b;
+        }
+        var += b;
+    }
+    var /= (double)W->w * W->h;
+    fft2(wr, wi, false);
+    for (double full = PS_SCALE_MAX; full >= PS_SCALE_MIN; full /= PS_SCALE_STEP) {
+        const double scale = full / W->scale;
+        int k = (int)(1 / (scale * picam->scale) + 0.3);   // picam pixels per patch pixel
+        k = k < 1 ? 1 : k;
+        if (k != ps_k) {
+            cm_img_free(&ps);
+            if (!box_down(picam, k, &ps)) {
+                goto done;
+            }
+            ps_k = k;
+        }
+        for (int a = 0; a < ntilts; a++) {
+            const double tilt = tilts[a] * M_PI / 180, ct = cos(tilt), st = fabs(sin(tilt));
+            for (int q = 0; q < 4; q++) {
+                // Largest upright rectangle inside the tilted picam frame.
+                double hw = scale * (q & 1 ? raw_h : raw_w) / 2, hh = scale * (q & 1 ? raw_w : raw_h) / 2;
+                int tw = (int)(2 * (hw * ct - hh * st) / (ct * ct - st * st)) - 1;
+                int th = (int)(2 * (hh * ct - hw * st) / (ct * ct - st * st)) - 1;
+                if (tw < PS_MIN_SIDE || th < PS_MIN_SIDE || tw > W->w || th > W->h) {
+                    continue;
+                }
+                const double rot = q * M_PI / 2 + tilt;
+                memset(tr, 0, n2 * 4);
+                memset(ti, 0, n2 * 4);
+                bool ok[2];
+                for (int m = 0; m < 2; m++) {   // plain and mirrored share one complex transform
+                    ok[m] = ps_draw(&ps, (raw_w - 1) / 2, (raw_h - 1) / 2, rot, scale, m, tw, th, &t);
+                    for (int j = 0; j < th && ok[m]; j++) {
+                        memcpy((m ? ti : tr) + (size_t)j * FM_N, t.px + (size_t)j * tw, tw * 4);
+                    }
+                }
+                if (!ok[0] && !ok[1]) {
+                    continue;
+                }
+                fft2(tr, ti, false);
+                for (size_t i = 0; i < n2; i++) {
+                    float re = wr[i] * tr[i] + wi[i] * ti[i], im = wi[i] * tr[i] - wr[i] * ti[i];
+                    tr[i] = re;
+                    ti[i] = im;
+                }
+                fft2(tr, ti, true);
+                const double np = (double)tw * th;
+                ps_cand_t c[2] = {{.ncc = -1}, {.ncc = -1, .mirror = 1}};
+                for (int y = 0; y + th <= W->h; y++) {
+                    const double *u1 = s1 + (size_t)y * sw, *d1 = s1 + (size_t)(y + th) * sw;
+                    const double *u2 = s2 + (size_t)y * sw, *d2 = s2 + (size_t)(y + th) * sw;
+                    for (int x = 0; x + tw <= W->w; x++) {
+                        double m1 = d1[x + tw] - d1[x] - u1[x + tw] + u1[x];
+                        double v = d2[x + tw] - d2[x] - u2[x + tw] + u2[x] - m1 * m1 / np;
+                        if (v < 0.02 * var * np) {
+                            continue;   // blank here
+                        }
+                        double is = 1 / sqrt(v);
+                        for (int m = 0; m < 2; m++) {
+                            const size_t o = (size_t)y * FM_N + x;
+                            double n = (m ? -ti[o] : tr[o]) * is;
+                            if (ok[m] && n > c[m].ncc) {
+                                c[m].ncc = n;
+                                c[m].x = x + (tw - 1) / 2.0;
+                                c[m].y = y + (th - 1) / 2.0;
+                            }
+                        }
+                    }
+                }
+                for (int m = 0; m < 2; m++) {
+                    c[m].rot = rot;
+                    c[m].scale = scale;
+                    if (c[m].ncc > 0) {
+                        ps_keep(best, &c[m]);
+                    }
+                }
+                CM_YIELD();
+            }
+        }
+    }
+    rc = 0;
+done:
+    free(wr);
+    free(wi);
+    free(tr);
+    free(ti);
+    free(s1);
+    free(s2);
+    cm_img_free(&t);
+    cm_img_free(&ps);
+    return rc;
+}
+
+static double warp_scale(const cm_warp_t *w)
+{
+    return sqrt(fabs(w->col[1] * w->row[2] - w->col[2] * w->row[1])) / w->norm;
+}
+
+// Picam pixels to average so that one is about as big as a webcam image pixel under the map;
+// at least kmin.
+static int match_down(const cm_img_t *picam, const cm_warp_t *w, double webcam_px, int kmin)
+{
+    int k = (int)(webcam_px / (warp_scale(w) * picam->scale) + 0.3);
+    int kmax = (picam->w < picam->h ? picam->w : picam->h) / 16;
+    k = k > kmax ? kmax : k;
+    return k < kmin ? kmin : k;
+}
+
+// Finds *w with the patch search. ws: the shrunk webcam image. Returns the match, -1 if none.
+static double patch_start(const cm_img_t *picam, const cm_img_t *ws, double raw_w, double raw_h, cm_warp_t *w)
+{
+    static const double square[] = {0}, tilted[] = {-PS_TILT_DEG, PS_TILT_DEG};
+    ps_cand_t cand[PS_CANDS];
+    for (int i = 0; i < PS_CANDS; i++) {
+        cand[i] = (ps_cand_t){.ncc = -1};
+    }
+    double best = -1;
+    for (int pass = 0; pass < 2 && best < 0.75; pass++) {
+        if (patch_search(picam, ws, raw_w, raw_h, pass ? tilted : square, pass ? 2 : 1, cand) != 0) {
+            return -1;
+        }
+        for (int i = 0; i < PS_CANDS; i++) {
+            if (cand[i].ncc <= 0) {
+                continue;
+            }
+            cm_warp_t t = {.degree = 1, .cx = raw_w / 2, .cy = raw_h / 2, .norm = raw_w / 2};
+            double k = cand[i].scale * ws->scale * t.norm, c = k * cos(cand[i].rot), s = k * sin(cand[i].rot);
+            t.col[0] = ws->scale * cand[i].x + ws->offset;
+            t.row[0] = ws->scale * cand[i].y + ws->offset;
+            t.col[1] = cand[i].mirror ? -c : c;
+            t.row[1] = cand[i].mirror ? -s : s;
+            t.col[2] = -s;
+            t.row[2] = c;
+            cm_img_t p = {0};
+            double ov;
+            if (!box_down(picam, match_down(picam, &t, ws->scale, 1), &p) || !blur121(&p)) {
+                cm_img_free(&p);
+                return -1;
+            }
+            double ncc = gn_refine(&t, &p, ws, 1, 25, 1, &ov);
+            cm_img_free(&p);
+            if (ncc > best && ov > 0.5) {
+                best = ncc;
+                *w = t;
+            }
+            CM_YIELD();
+        }
+    }
+    return best;
+}
+
+// Last stage of a registration: affine, then quadratic, on finer images. Fills in out.
+static bool refine_fine(const cm_img_t *picam, const cm_img_t *webcam, int kp, int kw, cm_reg_result_t *out)
+{
+    cm_warp_t *w = &out->warp;
+    cm_img_t pm = {0}, wm = {0};
+    kw = kw / 2 > 0 ? kw / 2 : 1;
+    kp = match_down(picam, w, webcam->scale * kw, kp / 2 > 0 ? kp / 2 : 1);
+    bool ok = box_down(picam, kp, &pm) && box_down(webcam, kw, &wm) && blur121(&pm) && blur121(&wm);
+    if (ok) {
+        int step = (pm.w * pm.h > 60000) ? 2 : 1;
+        double ov = 0;
+        gn_refine(w, &pm, &wm, 1, 20, step, &ov);
+        out->ncc = gn_refine(w, &pm, &wm, 2, 20, step, &ov);
+        out->overlap = ov;
+        double j00 = w->col[1] / w->norm, j01 = w->col[2] / w->norm, j10 = w->row[1] / w->norm, j11 = w->row[2] / w->norm;
+        out->mirrored = j00 * j11 - j01 * j10 < 0;
+        out->scale = warp_scale(w);
+        out->rotation_deg = (out->mirrored ? atan2(-j10, -j00) : atan2(j10, j00)) * 180 / M_PI;
+    } else {
+        set_err(out->error, sizeof(out->error), "out of memory");
+    }
+    cm_img_free(&pm);
+    cm_img_free(&wm);
+    return ok;
+}
+
 int cm_register(const cm_img_t *picam, const cm_img_t *webcam, double raw_w, double raw_h, cm_reg_result_t *out)
 {
     memset(out, 0, sizeof(*out));
-    cm_img_t ps = {0}, ws = {0}, pm = {0}, wm = {0};
+    cm_img_t ps = {0}, ws = {0};
     int rc = -1;
     int kp = (int)ceil(fmax(picam->w, picam->h) / (double)FM_N);
     int kw = (int)ceil(fmax(webcam->w, webcam->h) / (double)FM_N);
@@ -683,61 +982,146 @@ int cm_register(const cm_img_t *picam, const cm_img_t *webcam, double raw_w, dou
         goto done;
     }
     affine_t A;
-    double ncc0 = -2;
+    double ncc0 = -2, ov = 0;
     bool mirrored = false;
     if (fm_search(&ps, &ws, &A, &ncc0, &mirrored, out->error, sizeof(out->error)) != 0) {
         goto done;
     }
-    if (ncc0 < 0.15) {
-        snprintf(out->error, sizeof(out->error),
-                 "the two snapshots do not match (best %.2f); use a well lit, detailed scene", ncc0);
-        goto done;
-    }
-    // Small-image affine -> raw picam to full webcam, in normalised coordinates.
     cm_warp_t *w = &out->warp;
-    w->degree = 1;
-    w->cx = raw_w / 2;
-    w->cy = raw_h / 2;
-    w->norm = raw_w / 2;
-    for (int r = 0; r < 2; r++) {
-        double *dst = r ? w->row : w->col;
-        double k = ws.scale / ps.scale;
-        dst[0] = k * (A.m[r][0] * (w->cx - ps.offset) + A.m[r][1] * (w->cy - ps.offset)) + ws.scale * A.m[r][2] + ws.offset;
-        dst[1] = k * A.m[r][0] * w->norm;
-        dst[2] = k * A.m[r][1] * w->norm;
+    if (ncc0 >= 0.15) {
+        // Small-image affine -> raw picam to full webcam, in normalised coordinates.
+        w->degree = 1;
+        w->cx = raw_w / 2;
+        w->cy = raw_h / 2;
+        w->norm = raw_w / 2;
+        for (int r = 0; r < 2; r++) {
+            double *dst = r ? w->row : w->col;
+            double k = ws.scale / ps.scale;
+            dst[0] = k * (A.m[r][0] * (w->cx - ps.offset) + A.m[r][1] * (w->cy - ps.offset)) + ws.scale * A.m[r][2] + ws.offset;
+            dst[1] = k * A.m[r][0] * w->norm;
+            dst[2] = k * A.m[r][1] * w->norm;
+        }
+        gn_refine(w, &ps, &ws, 1, 30, 1, &ov);
+        if (!refine_fine(picam, webcam, kp, kw, out)) {
+            goto done;
+        }
     }
-    double ov = 0;
-    gn_refine(w, &ps, &ws, 1, 30, 1, &ov);
-    int kp2 = kp / 2 > 0 ? kp / 2 : 1, kw2 = kw / 2 > 0 ? kw / 2 : 1;
-    if (!box_down(picam, kp2, &pm) || !box_down(webcam, kw2, &wm) || !blur121(&pm) || !blur121(&wm)) {
-        set_err(out->error, sizeof(out->error), "out of memory");
-        goto done;
+    if (out->ncc < PS_MIN_NCC) {
+        cm_reg_result_t *alt = calloc(1, sizeof(*alt));
+        if (alt && patch_start(picam, &ws, raw_w, raw_h, &alt->warp) > 0.3 && refine_fine(picam, webcam, kp, kw, alt) &&
+            alt->ncc >= PS_MIN_NCC) {
+            *out = *alt;
+        }
+        free(alt);
     }
-    int step = (pm.w * pm.h > 60000) ? 2 : 1;
-    gn_refine(w, &pm, &wm, 1, 20, step, &ov);
-    out->ncc = gn_refine(w, &pm, &wm, 2, 20, step, &ov);
-    out->overlap = ov;
-    out->mirrored = mirrored;
-    double j00 = w->col[1] / w->norm, j01 = w->col[2] / w->norm, j10 = w->row[1] / w->norm, j11 = w->row[2] / w->norm;
-    double det = j00 * j11 - j01 * j10;
-    out->scale = sqrt(fabs(det));
-    if (det < 0) {
-        j00 = -j00;
-        j10 = -j10;
-    }
-    out->rotation_deg = atan2(j10, j00) * 180 / M_PI;
     if (out->ncc < 0.3) {
-        snprintf(out->error, sizeof(out->error), "registration is poor (match %.2f); use a well lit, detailed scene",
-                 out->ncc);
+        snprintf(out->error, sizeof(out->error),
+                 "the two snapshots do not match (best %.2f); use a well lit, detailed scene", fmax(ncc0, out->ncc));
         goto done;
     }
     rc = 0;
 done:
     cm_img_free(&ps);
     cm_img_free(&ws);
-    cm_img_free(&pm);
-    cm_img_free(&wm);
     return rc;
+}
+
+int cm_register_from(const cm_img_t *picam, const cm_img_t *webcam, const cm_warp_t *start, cm_reg_result_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->warp = *start;
+    int kp = (int)ceil(fmax(picam->w, picam->h) / (double)FM_N);
+    int kw = (int)ceil(fmax(webcam->w, webcam->h) / (double)FM_N);
+    if (!refine_fine(picam, webcam, kp, kw, out)) {
+        return -1;
+    }
+    if (out->ncc < 0.3) {
+        snprintf(out->error, sizeof(out->error), "the two snapshots do not match (match %.2f)", out->ncc);
+        return -1;
+    }
+    return 0;
+}
+
+// ---- Camera orientation ----
+
+// An orientation as a matrix on pixel positions measured from the frame centre: M = T F, where F
+// flips and T swaps x and y.
+static void orient_matrix(cm_orient_t o, int m[2][2])
+{
+    int fx = o.hflip ? -1 : 1, fy = o.vflip ? -1 : 1;
+    m[0][0] = o.transpose ? 0 : fx;
+    m[0][1] = o.transpose ? fy : 0;
+    m[1][0] = o.transpose ? fx : 0;
+    m[1][1] = o.transpose ? 0 : fy;
+}
+
+int cm_orient_code(cm_orient_t o)
+{
+    return (o.hflip ? 1 : 0) | (o.vflip ? 2 : 0) | (o.transpose ? 4 : 0);
+}
+
+cm_orient_t cm_orient_from_code(int code)
+{
+    return (cm_orient_t){.hflip = code & 1, .vflip = code & 2, .transpose = code & 4};
+}
+
+void cm_orient_turns(cm_orient_t o, int *quarter_turns, bool *mirrored)
+{
+    int m[2][2];
+    orient_matrix(o, m);
+    *mirrored = m[0][0] * m[1][1] - m[0][1] * m[1][0] < 0;
+    int c = *mirrored ? -m[0][0] : m[0][0], s = *mirrored ? -m[1][0] : m[1][0];
+    *quarter_turns = c == 1 ? 0 : s == 1 ? 1 : c == -1 ? 2 : 3;
+}
+
+cm_orient_t cm_orient_correct(cm_orient_t now, double rotation_deg, bool mirrored, double *residual_deg)
+{
+    int q = (int)lround(rotation_deg / 90);
+    *residual_deg = rotation_deg - 90 * q;
+    q &= 3;
+    int c = q == 0 ? 1 : q == 2 ? -1 : 0, s = q == 1 ? 1 : q == 3 ? -1 : 0, f = mirrored ? -1 : 1;
+    const int turn[2][2] = {{c * f, -s}, {s * f, c}};   // mirror, then turn clockwise (y runs down)
+    int m[2][2], n[2][2];
+    orient_matrix(now, m);
+    for (int i = 0; i < 2; i++) {
+        for (int j = 0; j < 2; j++) {
+            n[i][j] = turn[i][0] * m[0][j] + turn[i][1] * m[1][j];
+        }
+    }
+    cm_orient_t o = {.transpose = n[0][0] == 0};
+    o.hflip = (o.transpose ? n[1][0] : n[0][0]) < 0;
+    o.vflip = (o.transpose ? n[0][1] : n[1][1]) < 0;
+    return o;
+}
+
+void cm_warp_reorient(const cm_warp_t *w, double raw_w, double raw_h, cm_orient_t from, cm_orient_t to, cm_warp_t *out)
+{
+    int a[2][2], b[2][2];
+    orient_matrix(from, a);
+    orient_matrix(to, b);
+    bool swap = from.transpose != to.transpose;
+    double nw = swap ? raw_h : raw_w, nh = swap ? raw_w : raw_h;
+    // Old position = old centre + a b^-1 (new position - new centre); b^-1 is its transpose.
+    double back[2][2];
+    for (int i = 0; i < 2; i++) {
+        for (int j = 0; j < 2; j++) {
+            back[i][j] = a[i][0] * b[j][0] + a[i][1] * b[j][1];
+        }
+    }
+    *out = (cm_warp_t){.degree = 1, .cx = nw / 2, .cy = nh / 2, .norm = nw / 2};
+    double v[3][2];   // the map at the new cx,cy and a little to the right of and below it
+    const double h = 8;
+    for (int k = 0; k < 3; k++) {
+        double dx = out->cx + (k == 1 ? h : 0) - (nw - 1) / 2, dy = out->cy + (k == 2 ? h : 0) - (nh - 1) / 2;
+        cm_warp_apply(w, (raw_w - 1) / 2 + back[0][0] * dx + back[0][1] * dy,
+                      (raw_h - 1) / 2 + back[1][0] * dx + back[1][1] * dy, &v[k][0], &v[k][1]);
+    }
+    out->col[0] = v[0][0];
+    out->row[0] = v[0][1];
+    for (int k = 1; k < 3; k++) {
+        out->col[k] = (v[k][0] - v[0][0]) / h * out->norm;
+        out->row[k] = (v[k][1] - v[0][1]) / h * out->norm;
+    }
 }
 
 // ---- Slit ----

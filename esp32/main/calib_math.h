@@ -60,7 +60,34 @@ typedef struct {
 // Finds rotation, scale, mirror and shift with a Fourier-Mellin search, then refines an
 // affine and then a quadratic map by Gauss-Newton on the image intensities.
 // Returns 0 on success; on failure out->error says why.
+// When that search fails (it needs the hyperspectral camera to see a good part of the webcam's
+// view), the picam image is tried as a small patch: every quarter turn, mirrored or not, over
+// a range of sizes and small tilts, everywhere on the webcam image.
 int cm_register(const cm_img_t *picam, const cm_img_t *webcam, double raw_w, double raw_h, cm_reg_result_t *out);
+// The same without the search: refines from a map that is already close. Fails if the images do
+// not match there.
+int cm_register_from(const cm_img_t *picam, const cm_img_t *webcam, const cm_warp_t *start, cm_reg_result_t *out);
+
+// ---- Camera orientation ----
+
+// How the frame is turned after the sensor's own readout: flips first (done by the sensor), then
+// rows and columns swapped (done in software). Covers every quarter turn, mirrored or not.
+typedef struct {
+    bool transpose, hflip, vflip;
+} cm_orient_t;
+
+int cm_orient_code(cm_orient_t o);            // 0..7: hflip 1, vflip 2, transpose 4
+cm_orient_t cm_orient_from_code(int code);
+// In words of the picture: turned quarter_turns * 90 degrees clockwise, after a left-right
+// mirror if mirrored.
+void cm_orient_turns(cm_orient_t o, int *quarter_turns, bool *mirrored);
+// The orientation that makes the frame upright on the webcam image, given the one in use
+// (now) and the rotation and mirror a registration found with it. *residual_deg: the tilt left
+// over (within 45 degrees), which only turning the camera can take out.
+cm_orient_t cm_orient_correct(cm_orient_t now, double rotation_deg, bool mirrored, double *residual_deg);
+// The registration map for the same camera after changing its orientation (straight-line part
+// only; refine it with cm_register_from). raw_w, raw_h: frame size in the old orientation.
+void cm_warp_reorient(const cm_warp_t *w, double raw_w, double raw_h, cm_orient_t from, cm_orient_t to, cm_warp_t *out);
 
 // ---- Slit position (optional shot: slit in, grating out) ----
 

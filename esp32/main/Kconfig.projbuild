@@ -68,6 +68,10 @@ menu "Hyperspectral scanner"
         config HSI_CAM_ROTATE_180
             bool "Rotate image 180 degrees (as the Pi scanner did)"
             default y
+            help
+                Only the starting point. The registration shot (slit and grating
+                out) finds how the camera is really mounted, quarter turns and
+                mirroring included, and calibration.json keeps it.
         config HSI_MIPI_LDO_CHAN
             int "Internal LDO channel for the MIPI PHY"
             default 3

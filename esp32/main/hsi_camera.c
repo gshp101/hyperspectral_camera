@@ -18,6 +18,7 @@
 #include "imx477.h"
 #include "ov9281.h"
 #include "hsi_camera.h"
+#include "raw_unpack.h"
 
 static const char *TAG = "hsi_camera";
 
@@ -38,6 +39,10 @@ static struct {
     uint8_t *buf;
     size_t buf_len;
     size_t buf_alloc_len;     // buf_len rounded up to whole cache lines
+    cm_orient_t orient;
+    bool orient_set;          // false: still the menuconfig default
+    bool orient_changed;      // the frame in flight may have the old flips
+    uint8_t *turned;          // frame with rows and columns swapped, when the orientation asks for it
     SemaphoreHandle_t done;
     volatile int64_t done_time;
     hsi_capture_params_t current;
@@ -128,14 +133,57 @@ uint16_t hsi_camera_width(void)
 {
     uint16_t w, h;
     hsi_sensor_frame_size(s.sensor, &w, &h);
-    return w;
+    return hsi_camera_orientation().transpose ? h : w;
 }
 
 uint16_t hsi_camera_height(void)
 {
     uint16_t w, h;
     hsi_sensor_frame_size(s.sensor, &w, &h);
-    return h;
+    return hsi_camera_orientation().transpose ? w : h;
+}
+
+cm_orient_t hsi_camera_default_orientation(void)
+{
+#if CONFIG_HSI_CAM_ROTATE_180
+    return (cm_orient_t){.hflip = true, .vflip = true};
+#else
+    return (cm_orient_t){0};
+#endif
+}
+
+cm_orient_t hsi_camera_orientation(void)
+{
+    return s.orient_set ? s.orient : hsi_camera_default_orientation();
+}
+
+static esp_err_t sensor_set_flips(cm_orient_t o)
+{
+    return s.sensor == HSI_SENSOR_OV9281 ? ov9281_set_orientation(s.ov, o.hflip, o.vflip)
+                                         : imx477_set_orientation(s.imx, o.hflip, o.vflip);
+}
+
+esp_err_t hsi_camera_set_orientation(cm_orient_t o)
+{
+    if (cm_orient_code(o) == cm_orient_code(hsi_camera_orientation())) {
+        return ESP_OK;
+    }
+    if (s.ready) {
+        if (o.transpose && !s.turned) {
+            s.turned = heap_caps_malloc(s.buf_len, MALLOC_CAP_SPIRAM);
+            ESP_RETURN_ON_FALSE(s.turned, ESP_ERR_NO_MEM, TAG, "no PSRAM to turn frames");
+        }
+        ESP_RETURN_ON_ERROR(sensor_set_flips(o), TAG, "flip");
+        s.orient_changed = true;
+    }
+    s.orient = o;
+    s.orient_set = true;
+    int turns;
+    bool mirrored;
+    cm_orient_turns(o, &turns, &mirrored);
+    ESP_LOGI(TAG, "frames are now turned %d deg clockwise%s: %ux%u", 90 * turns, mirrored ? " and mirrored" : "",
+             hsi_camera_width(), hsi_camera_height());
+    return ESP_OK;
 }
 
 hsi_sensor_t hsi_camera_sensor(void)
@@ -241,7 +289,14 @@ static esp_err_t sensor_set_pattern(hsi_test_pattern_t p)
 
 static const char *sensor_bayer(void)
 {
-    return s.sensor == HSI_SENSOR_OV9281 ? "mono" : imx477_bayer_order(s.imx);
+    if (s.sensor == HSI_SENSOR_OV9281) {
+        return "mono";
+    }
+    const char *order = imx477_bayer_order(s.imx);
+    if (hsi_camera_orientation().transpose) {   // the two greens swap places
+        order = strcmp(order, "GRBG") == 0 ? "GBRG" : strcmp(order, "GBRG") == 0 ? "GRBG" : order;
+    }
+    return order;
 }
 
 static esp_err_t camera_init(void);
@@ -293,8 +348,8 @@ static esp_err_t camera_init(void)
     cam_ctlr_color_t csi_color;
     isp_color_t isp_color;
     if (s.sensor == HSI_SENSOR_OV9281) {
-        // Full 1280x800 RAW10, rotated like the HQ camera so the optics need no change.
-        ESP_RETURN_ON_ERROR(ov9281_set_orientation(s.ov, CONFIG_HSI_CAM_ROTATE_180, CONFIG_HSI_CAM_ROTATE_180), TAG, "flip");
+        // Full 1280x800 RAW10, rotated like the HQ camera until the calibration says otherwise.
+        ESP_RETURN_ON_ERROR(sensor_set_flips(hsi_camera_orientation()), TAG, "flip");
         ESP_RETURN_ON_ERROR(ov9281_init_mode(s.ov), TAG, "mode");
         s.width = OV9281_WIDTH;
         s.height = OV9281_HEIGHT;
@@ -309,7 +364,7 @@ static esp_err_t camera_init(void)
         imx477_mode_info_t mi;
         ESP_RETURN_ON_ERROR(imx477_set_mode(s.imx, IMX477_MODE_2028x1080), TAG, "mode");
         imx477_get_mode_info(IMX477_MODE_2028x1080, &mi);
-        ESP_RETURN_ON_ERROR(imx477_set_orientation(s.imx, CONFIG_HSI_CAM_ROTATE_180, CONFIG_HSI_CAM_ROTATE_180), TAG, "flip");
+        ESP_RETURN_ON_ERROR(sensor_set_flips(hsi_camera_orientation()), TAG, "flip");
         s.width = mi.width;
         s.height = mi.height;
         s.bits = IMX477_BITS_PER_PIXEL;
@@ -424,7 +479,7 @@ static esp_err_t grab_one(uint32_t timeout_ms)
 esp_err_t hsi_camera_capture(const hsi_capture_params_t *params, hsi_frame_t *frame)
 {
     ESP_RETURN_ON_FALSE(s.ready, ESP_ERR_INVALID_STATE, TAG, "camera not ready");
-    int settle = 0;
+    int settle = s.orient_changed ? SETTLE_FRAMES : 0;
     if (params->exposure_us != s.current.exposure_us) {
         ESP_RETURN_ON_ERROR(sensor_set_exposure(params->exposure_us, &s.applied_exposure_us), TAG, "exposure");
         settle = SETTLE_FRAMES;
@@ -450,13 +505,19 @@ esp_err_t hsi_camera_capture(const hsi_capture_params_t *params, hsi_frame_t *fr
         }
     }
     s.frames_ok++;
+    s.orient_changed = false;
     esp_cache_msync(s.buf, s.buf_alloc_len, ESP_CACHE_MSYNC_FLAG_DIR_M2C);
+    const cm_orient_t orient = hsi_camera_orientation();
+    if (orient.transpose) {
+        raw_transpose(s.buf, s.width, s.height, s.bits, s.turned);
+    }
 
     *frame = (hsi_frame_t){
-        .data = s.buf,
+        .data = orient.transpose ? s.turned : s.buf,
         .len = s.buf_len,
-        .width = s.width,
-        .height = s.height,
+        .width = orient.transpose ? s.height : s.width,
+        .height = orient.transpose ? s.width : s.height,
+        .orient = orient,
         .bits = s.bits,
         .mono = s.sensor == HSI_SENSOR_OV9281,
         .exposure_us = s.applied_exposure_us,

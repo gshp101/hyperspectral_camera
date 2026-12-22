@@ -184,7 +184,7 @@ static esp_err_t capture_get(httpd_req_t *req)
     hsi_frame_t fr;
     esp_err_t err = hsi_camera_capture(&p, &fr);
     int64_t t1 = esp_timer_get_time();
-    char name[16], path[64], body[512], esc[256];
+    char name[16], path[64], body[576], esc[256];
     int number = 0;
     if (err == ESP_OK) {
         err = storage_next_name(name, sizeof(name), &number);
@@ -202,10 +202,10 @@ static esp_err_t capture_get(httpd_req_t *req)
         int n = snprintf(body, sizeof(body),
                          "{\"file\":\"%s.%s\",\"format\":\"%s\",\"width\":%u,\"height\":%u,\"bits\":%u,"
                          "\"bayer\":\"%s\",\"exposure_us\":%lu,\"analog_gain\":%.3f,\"test_pattern\":%d,"
-                         "\"sensor\":\"%s\",\"mode\":\"%ux%u\",\"time\":\"%s\",\"comment\":\"%s\"}",
+                         "\"sensor\":\"%s\",\"mode\":\"%ux%u\",\"orientation\":%d,\"time\":\"%s\",\"comment\":\"%s\"}",
                          name, hsi_frame_ext(&fr), hsi_frame_format(&fr), fr.width, fr.height, fr.bits, fr.bayer,
                          (unsigned long)fr.exposure_us, fr.analog_gain, (int)p.pattern, fr.sensor, fr.width, fr.height,
-                         ts, esc);
+                         cm_orient_code(fr.orient), ts, esc);
         snprintf(path, sizeof(path), STORAGE_DIR "/%s.json", name);
         err = write_file(path, body, n);
         snprintf(path, sizeof(path), "%s.%s", name, hsi_frame_ext(&fr));
@@ -727,17 +727,24 @@ static esp_err_t calibration_get_handler(httpd_req_t *req)
     const calibration_t *c = calibration_get();
     char src[2 * sizeof(c->source)];
     json_escape(c->source, src, sizeof(src));
-    const size_t size = 2048;
+    const size_t size = 2304;
     char *body = malloc(size);
     if (!body) {
         return httpd_resp_send_500(req);
     }
+    int turns;
+    bool mirrored;
+    cm_orient_turns(c->orientation.orient, &turns, &mirrored);
     int n = snprintf(body, size,
                      "{\"loaded\":%s,\"source\":\"%s\",\"sensor\":\"%s\",\"raw_size\":[%u,%u],\"ignored\":\"%s\","
+                     "\"orientation\":{\"measured\":%s,\"code\":%d,\"turned_deg\":%d,\"mirrored\":%s,\"tilt_deg\":%.2f,"
+                     "\"time\":\"%s\"},"
                      "\"window\":{\"ul\":[%u,%u],\"lr\":[%u,%u],\"mapped\":%s},"
                      "\"scan_band\":[%d,%d],\"target\":{\"center\":[%d,%d],\"radius\":%d},\"webcam_offset\":[%d,%d],"
                      "\"slit\":{\"x\":%.2f,\"cy\":%.1f,\"dxdy\":%.5f,\"measured\":%s,\"time\":\"%s\"}",
-                     c->loaded ? "true" : "false", src, c->sensor, c->raw_w, c->raw_h, c->ignored, c->win_x0, c->win_y0,
+                     c->loaded ? "true" : "false", src, c->sensor, c->raw_w, c->raw_h, c->ignored,
+                     c->orientation.measured ? "true" : "false", cm_orient_code(c->orientation.orient), 90 * turns,
+                     mirrored ? "true" : "false", c->orientation.tilt_deg, c->orientation.time, c->win_x0, c->win_y0,
                      c->win_x1, c->win_y1, c->window_mapped ? "true" : "false", c->band_top,
                      c->band_bottom, c->target_x, c->target_y, c->target_r, c->offset_x, c->offset_y, c->slit.x,
                      c->slit.cy, c->slit.dxdy, c->slit.measured ? "true" : "false", c->slit.time);
@@ -862,7 +869,7 @@ static esp_err_t calibrate_cancel_post(httpd_req_t *req)
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
-// POST /api/calibrate/clear?what=registration|slit|smile|wavelength
+// POST /api/calibrate/clear?what=registration|slit|smile|wavelength|orientation
 static esp_err_t calibrate_clear_post(httpd_req_t *req)
 {
     char v[24];
@@ -875,7 +882,7 @@ static esp_err_t calibrate_clear_post(httpd_req_t *req)
     esp_err_t err = calibration_clear(v);
     if (err == ESP_ERR_INVALID_ARG) {
         return send_json(req, "400 Bad Request",
-                         "{\"error\":\"what must be registration, slit, smile or wavelength\"}");
+                         "{\"error\":\"what must be registration, slit, smile, wavelength or orientation\"}");
     }
     if (err != ESP_OK) {
         return send_json(req, "500 Internal Server Error", "{\"error\":\"could not save calibration.json\"}");

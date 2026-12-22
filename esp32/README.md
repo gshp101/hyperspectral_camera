@@ -433,6 +433,19 @@ Run the A4988's logic supply (VDD) from the board's 3.3 V, so its inputs match t
 as high when closed, with the P4's internal pull-downs. Untick "Switches read high when
 closed" if yours pull to ground instead.
 
+Fit two 10k resistors at the A4988 end, so the motor stays still while the board boots:
+
+| Resistor | From | To |
+| --- | --- | --- |
+| 10k | SLEEP (GPIO22) | GND |
+| 10k | STEP (GPIO20) | GND |
+
+The P4's pins float from power-up until the firmware sets them, and the A4988 does not
+hold STEP itself, so without the resistors the driver can wake up and take electrical noise
+for steps, and the motor can jerk when VMOT and the board are switched on together. Before the
+first Calibrate, SLEEP should read below 1 V. RESET may stay joined to SLEEP. The firmware
+does not use ENABLE.
+
 **Calibrate** steps clockwise at 1/16 step until one switch closes, backs off, then
 steps counter-clockwise to the other switch, and centres between them. That point
 becomes 0 degrees. It takes about 30 s and runs in the background while the page shows

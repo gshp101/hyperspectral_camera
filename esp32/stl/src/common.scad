@@ -45,7 +45,7 @@ dev = order_side * (asin(centre_nm * 1e-6 * lines_per_mm + sin(grating_tilt)) - 
 /* ---- grating holder geometry shared with the enclosure ---- */
 gh_w      = 60;            // square footprint of both grating holder halves
 tel_len   = 18;             // grating centre -> slit block face, along the telescope axis
-cam_clear = 25;             // clear depth in front of the OV9281 board (its lens needs 25 mm)
+cam_clear = 30;             // clear depth in front of the OV9281 board. The 16 mm lens in the 14 mm holder reaches 27.9 mm
 cam_hole  = 26;             // square opening the camera's lens holder sits in; board flush
 bump_h    = 0.3;            // crush bumps under the grating's corners
 squeeze   = 0.15;

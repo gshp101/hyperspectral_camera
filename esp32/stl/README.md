@@ -36,9 +36,10 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 | `slit_carrier_foil_base.stl` + `_cap.stl` | 1 each | Carrier for the 12.7 mm foil. The foil drops into a 0.3 mm pocket; the cap's 0.28 mm ring clamps only its rim. 2x M2x6 in the handle. |
 | `slit_carrier_disk_base.stl` + `_cap.stl` | 1 each | Carrier for the 25.4 mm mounted slit. The disk sits in a 2.4 mm pocket (0.1 mm proud) and the flat cap clamps it. Turn the disk so the slit lines up with the window before tightening. |
 | `slit_carrier_paper_base.stl` + `_cap.stl` | 1 each (optional) | Focusing target in place of the slit. A 19-20 mm disc of ordinary paper (0.1 mm; draw or print a fine pattern on it) drops into a 0.25 mm pocket and the cap's ring clamps its rim. The window is round and 11 mm across, the same as the lens bore. Back light it and focus the lenses on the paper; then swap in the slit carrier. Marked P on the handle. 2x M2x6. |
-| `grating_camera_half.stl` | 1 | Bolts to the outside of the enclosure's front wall. The OV9281 board screws flat onto its back face (4x M2), with its lens holder in a 26 mm square opening that leaves 25 mm clear in front of the board. Holds the grating in a tilted pocket. |
+| `grating_camera_half.stl` | 1 | Bolts to the outside of the enclosure's front wall. The OV9281 board screws flat onto its back face (4x M2), with its lens holder in a 26 mm square opening that leaves 30 mm clear in front of the board. Holds the grating in a tilted pocket. |
 | `grating_telescope_half.stl` | 1 | Screws over the camera half (4x M3) and clamps the grating. The slit block bolts to its front, turned by the diffraction angle. |
 | `grating_adapter_12mm.stl` | 1 | Frame that holds the 12.7 mm grating in the 25 mm pocket. Four crush ribs grip it; add a dab of glue at a corner if it's loose. |
+| `lens_holder_16mm.stl` | 1 | Taller M12 holder for the OV9281 board, 14 mm instead of the stock 9.42 mm, so the 16 mm lens can reach focus. Uses the stock holder's two screws, 20 mm apart. See below. |
 | `lens_lock_ring.stl` | 2 | Lock ring for each S-mount lens on the slit block: M12x0.5 printed thread (same as the block), 15.4 mm across and 5 mm tall so it fits the telescope half's 16 mm lens recess. Four notches in the top rim for a small flat screwdriver or tweezers. Print notches up. |
 | `enclosure_box.stl` | 1 | Box for the ESP32-P4 board, buck converter and motor driver board. |
 | `enclosure_lid.stl` | 1 | Lid with vents and a 1 mm recess the webcam is glued into, plus a cable hole. Holes for the battery holder screws and the battery leads. Printed top face down. |
@@ -72,6 +73,19 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 - The grating (or the adapter) sits on four small crush bumps in the pocket; the telescope half presses only its border. Put the grooved side toward the camera.
 - The pocket is 0.6 mm bigger than the grating (0.3 mm a side), with relief holes in its corners, so the grating drops in and lifts out without pressing. Lift it by its edge at the notch on the top side. The telescope half's clamp holds it in place.
 - Mount the OV9281 with its cable connector at the top, so the cable runs back over the driver board to the ESP32.
+
+## Lens holder for the 16 mm lens
+
+![lens holder](images/lens_holder.png)
+
+- Print it as exported (cavity up, no supports), 0.1 mm layers, in black.
+- To swap: work somewhere dust free with the board face down, undo the two screws from the back, lift the stock holder off and fit this one. Don't touch the sensor. The screw holes are 1.6 mm pilots for M2 self-tapping screws; for M1.6 screws set `screw_pilot = 1.3`.
+- It is 24.6 mm across the ears, so it has 0.7 mm to spare on each side in the 26 mm openings of the focus stand and the grating camera half, whichever way round the ears sit.
+- The foot is 16 x 16 mm with a 13 x 13 mm cavity, 3.5 mm deep. Check that no part on the board sits under the rim before tightening.
+- If the lens stops on the holder before it focuses, lower `holder_h`; if it is nearly out of the thread at focus, raise it.
+- The printed thread is a loose fit. Wrap the lens thread in a turn or two of PTFE tape to stop it wobbling, or use a `lens_lock_ring.stl` if the lens has 5 mm of thread to spare above the holder.
+- Joe's lens is 18.44 mm long and comes into focus at the top of the stock 9.42 mm holder, so its front is about 27.9 mm from the board. The camera half is 30 mm deep for this (it was 25 mm, where a 16 mm wide lens touches the grating at 28 mm). It now takes a lens front up to 32 mm from the board, for lenses up to 20 mm wide.
+- `enclosure_brace.stl` is 5 mm longer to match, so print it together with the deeper camera half. The telescope half, box and lid didn't change.
 
 ## Enclosure
 

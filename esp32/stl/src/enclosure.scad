@@ -89,7 +89,8 @@ cam_cable_d  = 10;
 vent_rects   = [[3, 14, 28, 26], [84, 14, 24, 34], [3, 70, 40, 40]];   // [x, y, w, d] inside: buck/driver, front right, over the ESP32 (left of the battery holder)
 
 /* ---- webcam pedestal ----
-   An I-shaped bracket: foot in the lid's recess, leaning web, table on top. The webcam's
+   An I-shaped bracket: foot in the lid's recess, upright web, table on top. The table is
+   notched and trimmed so a screwdriver goes straight down onto all four foot screws. The webcam's
    fold-out flap screws to the table with two M3 countersunk screws side by side.
    The telescope looks out at an angle (dev) to the box, so the table's hole pattern is
    turned by dev and shifted to put the webcam's lens straight above the telescope axis.
@@ -100,10 +101,11 @@ wc_flap      = [65, 16, 5];    // fold-out flap: along the webcam, front to back
 wc_h         = 38;             // table top above the recess floor (lid top + 37)
 wc_hole_sp   = 36;             // between the two flap screws
 wc_swing     = 7;              // deg each way
-wc_table_w   = 56;
+wc_table_x   = [-39, 13];     // table left and right ends, from the recess centre
+wc_web_x     = [-12.5, 0];    // web, between the left foot screws and the pivot nut
+wc_driver_d  = 7.5;           // clear width for a screwdriver over the foot screws
 wc_table_t   = 6;
 wc_foot_t    = 6;
-wc_web       = 14;
 wc_foot_clear = 0.4;           // total, foot in the recess
 wc_foot_holes = [ for (x=[-17,17], y=[-10,10]) [x, y] ];   // M3, from the recess centre
 wc_nut_af    = 5.9;            // M3 nut across flats, loose
@@ -277,19 +279,21 @@ module webcam_mount() {
     d  = cam_pad[1] - wc_foot_clear;
     fw = cam_pad[0] - wc_foot_clear;
     zt = wc_h - wc_table_t;
-    f  = 2;    // chamfers where the web meets the foot and the table
+    f  = 1;    // chamfers where the web meets the foot and the table
     difference() {
         translate([0, d/2, 0]) rotate([90, 0, 0]) linear_extrude(d, convexity=6) union() {
             translate([-fw/2, 0]) square([fw, wc_foot_t]);
-            translate([wc_x - wc_table_w/2, zt]) square([wc_table_w, wc_table_t]);
-            polygon([[-wc_web/2, wc_foot_t - eps], [wc_web/2, wc_foot_t - eps],
-                     [wc_x + wc_web/2, zt + eps], [wc_x - wc_web/2, zt + eps]]);
-            hull() { translate([-wc_web/2 - f, wc_foot_t - eps]) square([wc_web + 2*f, eps]);
-                     translate([-wc_web/2, wc_foot_t]) square([wc_web, f]); }
-            hull() { translate([wc_x - wc_web/2 - f, zt]) square([wc_web + 2*f, eps]);
-                     translate([wc_x - wc_web/2, zt - f]) square([wc_web, f]); }
+            translate([wc_table_x[0], zt]) square([wc_table_x[1] - wc_table_x[0], wc_table_t]);
+            translate([wc_web_x[0], wc_foot_t - eps]) square([wc_web_x[1] - wc_web_x[0], zt - wc_foot_t + 2*eps]);
+            for (e=[[wc_foot_t - eps, wc_foot_t + f], [zt + eps, zt - f]]) hull() {
+                translate([wc_web_x[0] - f, min(e[0], zt)]) square([wc_web_x[1] - wc_web_x[0] + 2*f, eps]);
+                translate([wc_web_x[0], e[1]]) square([wc_web_x[1] - wc_web_x[0], eps]);
+            }
         }
-        // foot screws: from inside the lid, nuts on top of the foot
+        // straight screwdriver path down to every foot screw, open to the front or back edge
+        for (p=wc_foot_holes) hull() for (y=[p[1], 2*p[1]])
+            translate([p[0], y, wc_foot_t]) cylinder(d=wc_driver_d, h=wc_h, $fn=48);
+        // foot screws: from above, nuts inside the lid
         for (p=wc_foot_holes) translate([p[0], p[1], -1]) cylinder(d=m3_clear, h=wc_foot_t + 2, $fn=24);
         // flap screws, on a line square to the telescope axis; nuts underneath can't turn
         translate([wc_x, 0, 0]) rotate([0, 0, dev]) {
@@ -352,6 +356,9 @@ brace_w  = 30;
 brace_t  = 8;      // stays under the grating holder
 sand_bot = cam_z - blk_w/2;
 function tel_pt(d) = [cam_x + sin(dev)*d, -(gz_c + cos(dev)*d)];
+brace_wall_x = 14;       // wall screws, either side of the camera axis
+brace_wall_z = floor_t + 3.5;
+brace_driver_d = 7;      // clear path for a screwdriver along the arm to each wall screw
 brace_holes = [tel_pt(tel_off + blk_t/2), tel_pt(tel_off + 1.5*blk_t)];
 module brace() {
     difference() {
@@ -368,11 +375,14 @@ module brace() {
                 rotate([0,0,dev]) translate([-9, -6, 0]) cube([18, 12, sand_bot - 0.2]);
         }
         // wall screws
-        for (sx=[-1,1]) translate([cam_x + sx*14, 1, floor_t + 3.5]) rotate([90,0,0]) cylinder(d=m3_clear, h=10, $fn=24);
+        for (sx=[-1,1]) translate([cam_x + sx*brace_wall_x, 0, brace_wall_z]) rotate([90,0,0]) {
+            translate([0, 0, -1]) cylinder(d=m3_clear, h=10, $fn=24);
+            translate([0, 0, 4]) cylinder(d=brace_driver_d, h=200, $fn=48);   // straight in from the front
+        }
         // slotted M3 holes into the sandwich (slots along the optical axis), heads from below
         for (p=brace_holes) translate([p[0], p[1], -1]) rotate([0,0,dev]) {
             hull() for (dy=[-1,1]) translate([0, dy, 0]) cylinder(d=m3_clear, h=60, $fn=24);
-            hull() for (dy=[-1,1]) translate([0, dy, 0]) cylinder(d=6.4, h=sand_bot - 6 + 1, $fn=32);
+            hull() for (dy=[-1,1]) translate([0, dy, 0]) cylinder(d=6.2, h=sand_bot - 6 + 1, $fn=32);
         }
     }
 }

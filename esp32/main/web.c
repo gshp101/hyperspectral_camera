@@ -657,66 +657,61 @@ static esp_err_t webcam_test_get(httpd_req_t *req)
     return send_json(req, "200 OK", body);
 }
 
-// MJPEG viewfinder. Runs on its own server (port + 1) because a stream never
-// returns, and esp_http_server handles one request at a time.
-#define STREAM_BOUNDARY "hsiframe"
-static esp_err_t webcam_stream_get(httpd_req_t *req)
+// Viewfinder. The page asks for one JPEG after another instead of holding an endless MJPEG
+// stream open: esp_http_server handles one request at a time, so a stream shuts out every
+// other viewer. It has its own server (port + 1) so waiting for a frame doesn't delay the page.
+//
+// GET /webcam.jpg?after=N : the newest webcam frame, once there is one other than number N.
+// The frame's number is in X-Frame-Seq.
+static esp_err_t webcam_jpg_get(httpd_req_t *req)
 {
     const size_t cap = 512 * 1024;
-    uint8_t *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
-    if (!buf) {
-        return httpd_resp_send_500(req);
-    }
-    httpd_resp_set_type(req, "multipart/x-mixed-replace; boundary=" STREAM_BOUNDARY);
+    static uint8_t *buf;   // kept: this server has a single task
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    httpd_resp_set_hdr(req, "Access-Control-Expose-Headers", "X-Frame-Seq");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    if (!buf) {
+        buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
+    }
+    if (!buf) {
+        return send_json(req, "500 Internal Server Error", "{\"error\":\"no memory for the picture\"}");
+    }
     uint32_t seq = 0;
-    esp_err_t err = ESP_OK;
-    int idle = 0;
-    while (err == ESP_OK) {
-        size_t len = 0;
-        if (webcam_get_jpeg(buf, cap, &len, &seq, 2000) != ESP_OK) {
-            // This server handles one client at a time, so don't hold the connection
-            // forever when no frames come: the page reconnects once the webcam streams.
-            if (++idle >= 5) {
-                break;
-            }
-            if (!webcam_connected()) {
-                vTaskDelay(pdMS_TO_TICKS(500));
-            }
-            continue;
-        }
-        idle = 0;
-        char head[96];
-        int n = snprintf(head, sizeof(head), "\r\n--" STREAM_BOUNDARY "\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
-                         (unsigned)len);
-        err = httpd_resp_send_chunk(req, head, n);
-        if (err == ESP_OK) {
-            err = httpd_resp_send_chunk(req, (const char *)buf, len);
-        }
+    char v[16];
+    if (query_param(req, "after", v, sizeof(v))) {
+        seq = strtoul(v, NULL, 10);
     }
-    free(buf);
-    if (err == ESP_OK) {
-        httpd_resp_send_chunk(req, NULL, 0);   // no frames: end the response so the page can retry
+    size_t len = 0;
+    esp_err_t err = webcam_get_jpeg(buf, cap, &len, &seq, 1000);
+    if (err == ESP_ERR_TIMEOUT) {
+        return send_json(req, "503 Service Unavailable", "{\"error\":\"the webcam has stopped sending frames\"}");
     }
-    return ESP_OK;   // client went away
+    if (err != ESP_OK) {
+        char body[96];
+        snprintf(body, sizeof(body), "{\"error\":\"%s\"}", esp_err_to_name(err));
+        return send_json(req, "500 Internal Server Error", body);
+    }
+    snprintf(v, sizeof(v), "%lu", (unsigned long)seq);
+    httpd_resp_set_hdr(req, "X-Frame-Seq", v);
+    httpd_resp_set_type(req, "image/jpeg");
+    return httpd_resp_send(req, (const char *)buf, len);
 }
 
-static esp_err_t start_stream_server(void)
+static esp_err_t start_viewfinder_server(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = CONFIG_HSI_HTTP_PORT + 1;
     cfg.ctrl_port = cfg.ctrl_port + 1;
     cfg.max_uri_handlers = 2;
-    // One viewer at a time; a new one (page reload) pushes out the oldest.
-    cfg.max_open_sockets = 3;
+    // Each viewer keeps a connection or two; a new one pushes out the least recently used.
+    cfg.max_open_sockets = 6;
     cfg.lru_purge_enable = true;
     httpd_handle_t server = NULL;
     esp_err_t err = httpd_start(&server, &cfg);
     if (err != ESP_OK) {
         return err;
     }
-    httpd_uri_t u = {.uri = "/webcam", .method = HTTP_GET, .handler = webcam_stream_get};
+    httpd_uri_t u = {.uri = "/webcam.jpg", .method = HTTP_GET, .handler = webcam_jpg_get};
     return httpd_register_uri_handler(server, &u);
 }
 
@@ -1059,7 +1054,7 @@ esp_err_t web_start(void)
     cfg.stack_size = 8192;
     cfg.max_uri_handlers = 40;
     // Browsers open several connections and keep them; close the least recently used
-    // one instead of refusing new ones. Sockets: 12 + 3 here, 3 + 3 for the stream, of
+    // one instead of refusing new ones. Sockets: 12 + 3 here, 6 + 3 for the viewfinder, of
     // CONFIG_LWIP_MAX_SOCKETS (sdkconfig.defaults).
     cfg.max_open_sockets = 12;
     cfg.lru_purge_enable = true;
@@ -1100,8 +1095,8 @@ esp_err_t web_start(void)
     if (c6_update_register(server) != ESP_OK) {
         ESP_LOGE(TAG, "Wi-Fi chip update page failed to register");
     }
-    if (start_stream_server() != ESP_OK) {
-        ESP_LOGE(TAG, "viewfinder stream server failed to start");
+    if (start_viewfinder_server() != ESP_OK) {
+        ESP_LOGE(TAG, "viewfinder server failed to start");
     }
     ESP_LOGI(TAG, "web server on port %d, viewfinder on port %d", CONFIG_HSI_HTTP_PORT, CONFIG_HSI_HTTP_PORT + 1);
     return ESP_OK;

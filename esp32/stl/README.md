@@ -120,3 +120,15 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 - Fine aim: the right hole (seen from the front, facing the lens) is a pivot and the left one a curved slot, 7° each way. Swing the webcam until the scanned line is centred, then tighten both. Up and down is set by the flap's hinge.
 - The lens is about 50 mm above the lid. The optics stay out of the picture as long as the webcam sees less than 35° below level.
 - If you change `centre_nm`, `lines_per_mm` or `grating_tilt`, export the pedestal again.
+
+## Transport chock
+
+![motor chock](images/motor_chock.png)
+
+`motor_chock.stl` (`src/motor_chock.scad`) stops the head swinging on the motor shaft while you carry it. It locks the arm (`models/MotorMount-EnclosureMount.stl`) to the motor's top cap (`models/MotorMount-MotorTop.stl`) and never touches the enclosure, so the enclosure can change size.
+
+- With the power off, turn the arm to its centre, midway between the two switch arms. Push the chock up from below, between the cap's front face and the step under the arm's far end, until both clips snap over the arm. Pull the T handle straight down to remove it.
+- It is held between two flat faces, so it can't turn. In the model the arm can still move about 1.5 to 2 degrees each way.
+- **Measure first**: the gap from the cap's front face to the step under the arm, 23.64 mm in the models. If yours differs, set `slot_len` and export again.
+- Print it as exported, no supports, preferably in PETG. The layers then run along the clips.
+- Take it out before pressing Calibrate or Start scan, or the motor will stall against it. The 5 mm hole in the handle is for a "remove before scan" ribbon.

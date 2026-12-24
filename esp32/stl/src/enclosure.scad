@@ -1,7 +1,7 @@
 // Enclosure for the ESP32-P4 board, OV9281 camera, buck converter and stepper driver board.
 // The camera half of the grating holder bolts to the outside of the front wall; the camera
 // board hangs inside on M2 standoffs and looks out through the wall opening.
-// The USB webcam screws onto a pedestal that sits in a recess on the lid.
+// The USB webcam screws onto a pedestal on the lid.
 //
 //   box   print open side up
 //   lid   print flat; 4x M3 screws into the corner posts
@@ -82,15 +82,16 @@ cutouts = [
 ];
 round_holes = [];   // [wall, centre along wall, height, diameter]
 
-/* ---- webcam recess on the lid (the pedestal's foot sits in it) ---- */
+/* ---- webcam pedestal's place on the lid (flat; four screws locate the foot) ---- */
 cam_pad      = [45, 32];
 cam_pad_pos  = [out_w/2, 26];   // centre, from the box's front-left corner, above the optics
 cam_cable_d  = 10;
 vent_rects   = [[3, 14, 28, 26], [84, 14, 24, 34], [3, 70, 40, 40]];   // [x, y, w, d] inside: buck/driver, front right, over the ESP32 (left of the battery holder)
 
 /* ---- webcam pedestal ----
-   An I-shaped bracket: foot in the lid's recess, upright web, table on top. The table is
-   notched and trimmed so a screwdriver goes straight down onto all four foot screws. The webcam's
+   An I-shaped bracket: foot on the lid, upright web, table on top. M3
+   self-tapping screws come up through the lid into the foot. The table is notched and trimmed
+   to leave the foot holes open from above, so nuts can be used if a hole ever strips. The webcam's
    fold-out flap screws to the table with two M3 countersunk screws side by side.
    The telescope looks out at an angle (dev) to the box, so the table's hole pattern is
    turned by dev and shifted to put the webcam's lens straight above the telescope axis.
@@ -98,20 +99,21 @@ vent_rects   = [[3, 14, 28, 26], [84, 14, 24, 34], [3, 70, 40, 40]];   // [x, y,
    One hole is a pivot, the other a curved slot, to fine-tune the aim. */
 wc_body      = [70, 19, 25];   // webcam width, depth, height; lens in the middle of the front
 wc_flap      = [65, 16, 5];    // fold-out flap: along the webcam, front to back, thickness (Joe)
-wc_h         = 38;             // table top above the recess floor (lid top + 37)
+wc_h         = 38;             // table top above the lid
 wc_hole_sp   = 36;             // between the two flap screws
 wc_swing     = 7;              // deg each way
-wc_table_x   = [-39, 13];     // table left and right ends, from the recess centre
+wc_table_x   = [-39, 13];     // table left and right ends, from the foot centre
 wc_web_x     = [-12.5, 0];    // web, between the left foot screws and the pivot nut
 wc_driver_d  = 7.5;           // clear width for a screwdriver over the foot screws
 wc_table_t   = 6;
-wc_foot_t    = 6;
-wc_foot_clear = 0.4;           // total, foot in the recess
-wc_foot_holes = [ for (x=[-17,17], y=[-10,10]) [x, y] ];   // M3, from the recess centre
+wc_foot_t    = 8;              // M3x10 through the 3 mm lid bites 7 mm
+wc_foot_pilot = 2.7;           // for M3 self-tapping screws (printed sideways, so a little over m3_pilot)
+wc_foot_clear = 0.4;           // total, foot smaller than cam_pad
+wc_foot_holes = [ for (x=[-17,17], y=[-10,10]) [x, y] ];   // M3, from the foot centre
 wc_nut_af    = 5.9;            // M3 nut across flats, loose
 wc_nut_t     = 3;
-// table centre: on the vertical plane through the telescope axis, at the recess's middle
-wc_x = -tan(dev) * (zg + cam_pad_pos[1]);   // from the recess centre
+// table centre: on the vertical plane through the telescope axis, at the foot's middle
+wc_x = -tan(dev) * (zg + cam_pad_pos[1]);   // from the foot centre
 
 /* ---- battery holder on the lid: two 9V blocks lying flat, terminals toward the back ----
    Each battery snaps in under small lips on its side and front walls. To change one: pull
@@ -223,10 +225,9 @@ module lid() {   // modelled in place: bottom face at z = out_h
         translate([wall + corner_post + 2.3, wall + 2.3, -3]) cube([in_w - 2*corner_post - 4.6, in_d - 4.6, 3]);
         for (x=[wall + corner_post/2, out_w - wall - corner_post/2], y=[wall + corner_post/2, out_d - wall - corner_post/2])
             translate([x, y, -1]) { cylinder(d=m3_clear, h=10, $fn=24); translate([0,0,lid_t-1.6+1]) cylinder(d=6, h=3, $fn=32); }
-        // 1 mm recess that locates the webcam pedestal, and its 4 screws
+        // webcam pedestal: 4 clearance holes, M3 self-tapping screws from inside
         for (p=wc_foot_holes) translate([cam_pad_pos[0] + p[0], cam_pad_pos[1] + p[1], -5]) cylinder(d=m3_clear, h=10, $fn=24);
-        translate([cam_pad_pos[0] - cam_pad[0]/2, cam_pad_pos[1] - cam_pad[1]/2, lid_t - 1]) cube([cam_pad[0], cam_pad[1], 2]);
-        // webcam cable hole just behind the recess
+        // webcam cable hole just behind the pedestal
         translate([cam_pad_pos[0], cam_pad_pos[1] + cam_pad[1]/2 + cam_cable_d/2 + 2, -5]) cylinder(d=cam_cable_d, h=10);
         // vents
         for (v=vent_rects) for (i=[0:floor((v[2]-2)/5)])
@@ -274,7 +275,7 @@ module batteries() {
             cube(bat);
 }
 
-// webcam pedestal; origin at the recess centre, on the recess floor, front toward -Y
+// webcam pedestal; origin at the foot centre, on the lid, front toward -Y
 module webcam_mount() {
     d  = cam_pad[1] - wc_foot_clear;
     fw = cam_pad[0] - wc_foot_clear;
@@ -293,8 +294,11 @@ module webcam_mount() {
         // straight screwdriver path down to every foot screw, open to the front or back edge
         for (p=wc_foot_holes) hull() for (y=[p[1], 2*p[1]])
             translate([p[0], y, wc_foot_t]) cylinder(d=wc_driver_d, h=wc_h, $fn=48);
-        // foot screws: from above, nuts inside the lid
-        for (p=wc_foot_holes) translate([p[0], p[1], -1]) cylinder(d=m3_clear, h=wc_foot_t + 2, $fn=24);
+        // foot screws: self-tapping, from inside the lid; lead-in so they start straight
+        for (p=wc_foot_holes) translate([p[0], p[1], 0]) {
+            translate([0, 0, -1]) cylinder(d=wc_foot_pilot, h=wc_foot_t + 2, $fn=32);
+            translate([0, 0, -eps]) cylinder(d1=3.6, d2=wc_foot_pilot, h=0.8, $fn=32);
+        }
         // flap screws, on a line square to the telescope axis; nuts underneath can't turn
         translate([wc_x, 0, 0]) rotate([0, 0, dev]) {
             translate([wc_hole_sp/2, 0, 0]) {
@@ -399,7 +403,7 @@ if (part == "assembly" || part == "exploded") {
     translate([0, 0, e*40]) { color("slategray", 0.9) lid();
         translate([bat_pos[0], bat_pos[1], out_h + lid_t + e*20]) color("darkslategray") battery_holder();
         translate([0, 0, e*20]) batteries();
-        translate([cam_pad_pos[0], cam_pad_pos[1], out_h + lid_t - 1 + e*20]) {
+        translate([cam_pad_pos[0], cam_pad_pos[1], out_h + lid_t + e*20]) {
             color("darkorange") webcam_mount();
             translate([0, 0, e*15]) color("gray") webcam(); } }
     boards();

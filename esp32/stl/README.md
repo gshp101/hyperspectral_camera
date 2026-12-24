@@ -42,7 +42,7 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 | `lens_holder_16mm.stl` | 1 | Taller M12 holder for the OV9281 board, 14 mm instead of the stock 9.42 mm, so the 16 mm lens can reach focus. Uses the stock holder's two screws, 20 mm apart. See below. |
 | `lens_lock_ring.stl` | 2 | Lock ring for each S-mount lens on the slit block: M12x0.5 printed thread (same as the block), 15.4 mm across and 5 mm tall so it fits the telescope half's 16 mm lens recess. Four notches in the top rim for a small flat screwdriver or tweezers. Print notches up. |
 | `enclosure_box.stl` | 1 | Box for the ESP32-P4 board, buck converter and motor driver board. |
-| `enclosure_lid.stl` | 1 | Lid with vents and a 1 mm recess for the webcam pedestal (4 screw holes), plus a cable hole. Holes for the battery holder screws and the battery leads. Printed top face down. |
+| `enclosure_lid.stl` | 1 | Lid with vents, four 3.3 mm holes for the webcam pedestal and a cable hole. The top is flat, so it prints cleanly face down. Holes for the battery holder screws and the battery leads. Printed top face down. |
 | `enclosure_webcam_mount.stl` | 1 | Pedestal that holds the webcam above the optics, aimed along the telescope. Print as exported (front face down), no supports. See below. |
 | `enclosure_battery_holder.stl` | 1 | Holds two 9V batteries flat on top of the lid, terminals toward the back. Print base down, no supports. 4x M3x6 up through the lid. |
 | `enclosure_brace.stl` | 1 | Holds the telescope rigidly: screws to the front wall (2x M3 + nuts inside) and to the bottom of both slit block halves (2x M3 through slots). Grooves along the arm let a screwdriver up to 6 mm thick reach both wall screws straight from the front. The box model has no holes for these two: hold the brace in place and drill 3.3 mm through it (14 mm either side of the camera axis, 6.5 mm up from the bottom). |
@@ -108,8 +108,8 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 
 ![webcam mount](images/webcam_mount.png)
 
-- The foot drops into the 45 x 32 mm recess in the lid, so neither the box nor an already printed lid has to be printed again. For a lid without the four screw holes, set the pedestal in the recess and drill 3.3 mm through its foot into the lid.
-- Foot: 4x M3x12 from above, nuts inside the lid. Fasten it before the webcam goes on; the table is notched so a screwdriver up to 7 mm thick goes straight down onto each screw.
+- The foot sits flat on the lid. Four M3x10 self-tapping screws come up from inside the lid, through its 3.3 mm holes, and bite 7 mm into 2.7 mm holes in the 8 mm foot. Snug is enough; too tight strips the plastic. If a hole ever strips, drill it to 3.3 mm and use an M3x16 machine screw with a nut on top of the foot.
+- An older lid with the 1 mm recess also works; smooth the rough floor so the foot sits flat.
 - Webcam (70 x 25 x 19 mm, flap 65 x 16 x 5 mm): drill two 3.3 mm holes in the flap, 36 mm apart, 18 mm either side of the lens and halfway across the 16 mm. Countersink them for M3 flat heads. Fasten with 2x M3x12 flat head screws; the nuts sit in pockets under the table and can't turn.
 - Fold the flap so it points back, toward the batteries, with the webcam body in front of the table.
 - The telescope looks out 9.8° to the side of the box, so the webcam does too: the hole pattern is turned by the same angle, and the lens sits directly above the telescope axis. That keeps the (vertical) slit line in the middle of the picture, left to right, at any distance. The groove on the table shows the axis.

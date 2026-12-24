@@ -469,9 +469,9 @@ device", move the webcam to another port or move the jumper. Any
 UVC webcam that offers MJPEG at the configured size works (default 640x480 at 30 fps,
 menuconfig -> Hyperspectral scanner -> USB webcam). It can be plugged in or out at any time.
 
-- **Viewfinder:** the page shows the live stream with the scan band drawn as two red lines.
-  The band rows default to the Pi calibration (`scan` = 103 to 318). The stream is served
-  on port 81 (web port + 1), because a stream never ends and would block the main server.
+- **Viewfinder:** the page shows the live picture with the scan band drawn as two red lines.
+  The band rows default to the Pi calibration (`scan` = 103 to 318). The page asks for one
+  frame after another on port 81 (web port + 1), so several browsers can watch at once.
 - **Line grab:** for the scan, each frame is decoded by the P4's hardware JPEG decoder and
   its centre column is kept, as `doScan` did on the Pi. **Test line grab** on the page runs
   this once and reports the time it took.
@@ -679,7 +679,8 @@ raw statistics in `X-Raw-*` headers and a focus score in `X-Focus`), `GET /api/w
 `POST /api/calibrate/start?step=registration|slit|smile|wavelength&exposure=0` (wavelength also
 takes `angle=30`, 0 = hold still), `GET /api/calibrate/status`, `POST /api/calibrate/cancel`,
 `POST /api/calibrate/slit?x=1014&dxdy=0`, `POST /api/calibrate/clear?what=registration|slit|smile|wavelength|orientation`,
-and the viewfinder stream at `http://<scanner>:81/webcam`. `scan/start` also takes `line=centre`
+and the viewfinder's frames at `http://<scanner>:81/webcam.jpg` (the newest webcam frame;
+`?after=N` waits for one other than number N, which the last answer gave in `X-Frame-Seq`). `scan/start` also takes `line=centre`
 and `smile=0` to skip the calibration.
 
 ## Reading frames on a computer

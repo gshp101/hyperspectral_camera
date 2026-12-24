@@ -271,10 +271,60 @@ document.getElementById('vf').onclick = async (ev) => {
   }
 };
 loadCalibration();
-// Polls the webcam state and (re)starts the MJPEG stream whenever the webcam starts streaming.
-let vfStreaming = false;
-async function startViewfinder() {
+// The viewfinder is one JPEG after another, each asked for once the last one is shown. So
+// several browsers can watch at once, and it carries on by itself after the scanner restarts.
+let vfUrl = null;       // where the frames come from; null while the webcam is not streaming
+let vfProblem = '';     // why frames that arrive at the scanner do not show up here
+const sleepMs = (ms) => new Promise((res) => setTimeout(res, ms));
+async function viewfinderLoop() {
+  const img = document.getElementById('vf');
+  let seq = 0, fails = 0;
+  while (true) {
+    if (!vfUrl || document.hidden) {
+      await sleepMs(250);
+      continue;
+    }
+    let url = null;
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 10000);
+    try {
+      let r;
+      try {
+        r = await fetch(`${vfUrl}?after=${seq}`, {cache: 'no-store', signal: abort.signal});
+      } catch (e) {
+        throw new Error(`no answer from ${vfUrl}`);
+      }
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+      const frameSeq = r.headers.get('X-Frame-Seq');
+      const blob = await r.blob();
+      seq = frameSeq;
+      url = URL.createObjectURL(blob);
+      // Try it off screen first, so a damaged frame does not blank the picture.
+      const probe = new Image();
+      probe.src = url;
+      await probe.decode().catch(() => { throw new Error(`the webcam's frames are damaged (${blob.size} bytes)`); });
+      if (vfUrl) {
+        await new Promise((res) => { img.onload = img.onerror = res; img.src = url; });
+        placeBand();
+      }
+      fails = 0;
+      vfProblem = '';
+    } catch (e) {
+      // A single lost or damaged frame is normal; say so only when it goes on.
+      if (++fails >= 3) {
+        vfProblem = e.message;
+        await sleepMs(1000);
+      }
+    } finally {
+      clearTimeout(timer);
+      if (url) URL.revokeObjectURL(url);
+    }
+  }
+}
+// Polls the webcam state, and says why when there is no picture.
+async function pollWebcam() {
   let w;
+  const msg = document.getElementById('vfMsg');
   try {
     const r = await fetch('/api/webcam/status');
     w = await r.json();
@@ -283,8 +333,6 @@ async function startViewfinder() {
   }
   band = [w.band_top, w.band_bottom];
   document.getElementById('usbLog').textContent = (w.usb_log || []).join('\n') || '(nothing yet)';
-  const img = document.getElementById('vf');
-  const msg = document.getElementById('vfMsg');
   const live = w.connected && w.frames > 0;
   document.getElementById('webcamInfo').textContent = w.connected
     ? `${w.width}x${w.height} at ${w.fps} fps, ${w.frames} frames received`
@@ -296,28 +344,23 @@ async function startViewfinder() {
     msg.textContent = t;
     msg.style.display = 'block';
     document.getElementById('usbLogBox').open = true;
-    if (vfStreaming) {
-      img.removeAttribute('src');
-      vfStreaming = false;
-    }
+    vfUrl = null;
+    document.getElementById('vf').removeAttribute('src');
     return;
   }
-  msg.style.display = 'none';
-  if (!vfStreaming) {
-    vfStreaming = true;
-    img.onload = placeBand;
-    img.onerror = () => { vfStreaming = false; };
-    img.src = `${location.protocol}//${location.hostname}:${w.stream_port}/webcam?t=${Date.now()}`;
-  }
+  vfUrl = `${location.protocol}//${location.hostname}:${w.stream_port}/webcam.jpg`;
+  msg.textContent = `Viewfinder picture not updating: ${vfProblem}`;
+  msg.style.display = vfProblem ? 'block' : 'none';
 }
-setInterval(startViewfinder, 2000);
+setInterval(pollWebcam, 2000);
 window.addEventListener('resize', placeBand);
 setInterval(placeBand, 1000);
 document.getElementById('webcamTest').onclick = async () => {
   const r = await fetch('/api/webcam/test');
   document.getElementById('webcamTestResult').textContent = JSON.stringify(await r.json());
 };
-startViewfinder();
+pollWebcam();
+viewfinderLoop();
 
 // ---- HQ camera check ----
 async function showCameraStatus() {

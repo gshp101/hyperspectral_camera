@@ -6,6 +6,7 @@
 //   box   print open side up
 //   lid   print flat; 4x M3 screws into the corner posts
 //   battery  holder for two 9V batteries, print base down; 4x M3x6 up through the lid
+//   insert_plate  screws under the box to trap the M6 insert, print counterbores up (as exported)
 //   webcam   pedestal for the webcam, print front face down (as exported)
 // Export one part:  openscad -D 'part="box"' -o enclosure_box.stl enclosure.scad
 //
@@ -16,7 +17,7 @@ include <common.scad>
 use <grating_holder.scad>
 use <slit_sandwich.scad>
 
-part = "assembly";   // box | lid | brace | battery | webcam | assembly | exploded | open (no lid)
+part = "assembly";   // box | lid | brace | battery | webcam | insert_plate | assembly | exploded | open (no lid)
 
 wall  = 3;
 floor_t = 3;
@@ -139,6 +140,13 @@ base_hole_centre = [cam_x, out_d/2];
 insert_d     = 6.0;   // hole diameter for the insert (check your insert's datasheet)
 insert_depth = 7.0;   // from the bottom face; boss top (depth + 1.5) must stay under the boards at 9 mm
 insert_boss  = 12;
+// plate screwed over the insert so the bolt can't pull it out of the box
+ip_size     = 42;     // square, 6 mm past the hole centres
+ip_t        = 6;
+ip_bolt_d   = 6.6;    // M6 clearance. Must be smaller than the insert's OD or it traps nothing
+ip_screw_d  = 3.6;    // loose on M3, so the M6 bolt can centre the plate on the insert
+ip_head_d   = 6.6;    // counterbore for M3 cap or pan heads, so they sit below the face
+ip_head_h   = 3.4;    // leaves 2.6 mm under the head: M3x8 goes 5.4 mm into the 6 mm deep pilots
 
 module rounded_box(size, r) {
     hull() for (x=[r, size[0]-r], y=[r, size[1]-r]) translate([x,y,0]) cylinder(r=r, h=size[2], $fn=32);
@@ -201,6 +209,18 @@ module box() {
         translate([base_hole_centre[0], base_hole_centre[1], -eps]) {
             cylinder(d=insert_d, h=insert_depth, $fn=48);
             cylinder(d1=insert_d + 1, d2=insert_d, h=0.5, $fn=48);
+        }
+    }
+}
+
+// insert retaining plate, centred on the origin; the z = 0 face goes against the box
+module insert_plate() {
+    difference() {
+        translate([-ip_size/2, -ip_size/2, 0]) rounded_box([ip_size, ip_size, ip_t], 5);
+        translate([0, 0, -1]) cylinder(d=ip_bolt_d, h=ip_t + 2, $fn=64);
+        for (p=base_holes) translate([p[0], p[1], 0]) {
+            translate([0, 0, -1]) cylinder(d=ip_screw_d, h=ip_t + 2, $fn=32);
+            translate([0, 0, ip_t - ip_head_h]) cylinder(d=ip_head_d, h=ip_head_h + 1, $fn=48);
         }
     }
 }
@@ -394,6 +414,7 @@ module brace() {
 if (part == "brace") brace();
 if (part == "box") box();
 if (part == "battery") battery_holder();
+if (part == "insert_plate") insert_plate();   // printed box side down
 if (part == "webcam") translate([0, 0, (cam_pad[1] - wc_foot_clear)/2]) rotate([90, 0, 0]) webcam_mount();   // printed front face down
 if (part == "lid") translate([0, out_d, out_h + lid_t]) rotate([180, 0, 0]) lid();   // printed top face down
 if (part == "open") { color("dimgray") box(); boards(); optics(0); color("darkslategray") brace(); }
@@ -407,6 +428,7 @@ if (part == "assembly" || part == "exploded") {
             color("darkorange") webcam_mount();
             translate([0, 0, e*15]) color("gray") webcam(); } }
     boards();
+    translate([base_hole_centre[0], base_hole_centre[1], -e*20]) mirror([0, 0, 1]) color("darkorange") insert_plate();
     optics(e);
     translate([0, -e*10, -e*20]) color("darkslategray") brace();
 }

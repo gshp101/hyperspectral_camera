@@ -45,6 +45,7 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 | `enclosure_lid.stl` | 1 | Lid with vents, four 3.3 mm holes for the webcam pedestal and a cable hole. The top is flat, so it prints cleanly face down. Holes for the battery holder screws and the battery leads. Printed top face down. |
 | `enclosure_webcam_mount.stl` | 1 | Pedestal that holds the webcam above the optics, aimed along the telescope. Print as exported (front face down), no supports. See below. |
 | `enclosure_battery_holder.stl` | 1 | Holds two 9V batteries flat on top of the lid, terminals toward the back. Print base down, no supports. 4x M3x6 up through the lid. |
+| `enclosure_insert_plate.stl` | 1 | 42 x 42 x 6 mm plate that screws under the box and traps the M6 insert so the bolt can't pull it out. Print as exported (counterbores up), no supports. See below. |
 | `enclosure_brace.stl` | 1 | Holds the telescope rigidly: screws to the front wall (2x M3 + nuts inside) and to the bottom of both slit block halves (2x M3 through slots). Grooves along the arm let a screwdriver up to 6 mm thick reach both wall screws straight from the front. The box model has no holes for these two: hold the brace in place and drill 3.3 mm through it (14 mm either side of the camera axis, 6.5 mm up from the bottom). |
 | `focus_stand.stl` | 1 (tool) | L-shaped bench stand for focusing the OV9281's own lens. The board screws to the back of a 5 mm upright with the same 4x M2x6 and 28.5 mm pattern as the camera half, and the lens holder pokes through a 26 mm opening, so the whole barrel sticks out the front where you can turn it. Gussets are behind, outside the board. A 1/4"-20 nut trap underneath fits a tripod or camera clamp. Print base down, no supports. Source `src/focus_stand.scad`. |
 
@@ -98,6 +99,9 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 - **OV9281 board**: M2 holes on the corners of a 28.5 mm square (`cam_hole_sq` in `grating_holder.scad`), lens assumed centred in the square. The board sits in a 36 mm square opening in the front wall, screwed flat against the camera half.
 - Right wall (back half): one 40 x 20 mm port for the power and motor wires.
 - Underneath, at the box centre: a 6 mm hole, 7 mm deep, for a heat-set insert to mount the box on the motor adapter (`insert_d`, `insert_depth`), plus 4x M3 pilots on a 30 mm square around it.
+- **Insert retaining plate** (`enclosure_insert_plate.stl`): goes over the insert, flat face against the box, held by 4x M3x8 self-tapping screws in those pilots. Their heads sit below the face. Don't use M3x10: the pilots are 6 mm deep and the screw would bottom out. Put the M6 bolt through the plate into the insert first to centre it, then tighten the four screws. The bolt needs to be 6 mm longer than without the plate. The insert must be flush with or below the box, and wider than the 6.6 mm bolt hole (`ip_bolt_d`), or the plate can't hold it.
+
+![insert plate](images/insert_plate.png)
 - **Batteries**: two 9V blocks lie flat in the holder on the back half of the lid, terminals toward the back. Each one presses down past small lips on its front and side walls (the side walls are thin and free at the ends so they flex). To change one, pull off the snap clip, lift the terminal end (the wall there is only 6 mm high) and roll it out. The leads go into the box through a 10 mm hole just behind the holder. The ESP32 vents moved left of the holder.
 
 ![battery holder](images/battery_holder.png)

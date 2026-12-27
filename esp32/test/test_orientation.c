@@ -157,14 +157,45 @@ static int test_mount(const mount_t *m, double tilt, const cm_img_t *W, uint16_t
     return ok;
 }
 
+static double book(int i, int j, int what)
+{
+    double v = sin(i * 127.1 + j * 311.7 + what * 74.7) * 43758.5453;
+    return v - floor(v);
+}
+
+// Bookcases 90 pixels wide with pale walls between, shelves 40 apart, books of random height and
+// shade, a bright ceiling. seen: 0 by the webcam, 1 by the other camera, whose shades differ.
+static double shelf(double c, double r, int seen)
+{
+    if (r < 60 + 0.02 * c) {
+        return 190;
+    }
+    const int bay = (int)floor(c / 115);
+    const double x = c - 115.0 * bay;
+    if (x > 90) {
+        return seen ? 170 : 150;   // wall
+    }
+    const int row = (int)floor((r - 60) / 40);
+    const double y = r - 60 - 40.0 * row;
+    if (x < 5 || x > 85 || y > 35) {
+        return seen ? 95 : 60;     // wood
+    }
+    const int b = bay * 20 + (int)floor((x - 5) / 6);
+    if (y < 8 + 10 * book(b, row, 0)) {
+        return 25;                 // dark above the books
+    }
+    return 35 + 90 * (seen ? 0.7 * book(b, row, 1) + 0.3 * book(b, row, 2) : book(b, row, 1));
+}
+
 // The printed spectrograph with the grating out: the camera, its own lens in front, looks arm
 // degrees past the telescope, whose middle is at webcam (tx, 235). barrel: webcam distortion.
-// lit: slope from the telescope's axis where its picture ends, with a soft edge. dark: the lower
+// zoom: webcam pixels per raw pixel. shelves: the scene is bookcases, the same shelves over and over,
+// seen in other colours by each camera and with noise. lit: slope from the telescope's axis where its picture ends, with a soft edge. dark: the lower
 // left of the scene is nearly black.
 static int test_arm(double arm, int side, int turned, double tilt, double tx, double barrel, double lit, bool dark,
-                    const char *name)
+                    double zoom, bool shelves, const char *name)
 {
-    const double lens = 16.0 / 0.003, k = 0.18 * lens;   // webcam pixels per unit of slope at the telescope
+    const double lens = 16.0 / 0.003, k = zoom * lens;   // webcam pixels per unit of slope at the telescope
     const double a = side * arm * M_PI / 180, t = tilt * M_PI / 180;
     const int w = turned ? NH : NW, h = turned ? NW : NH;
     cm_img_t P, W;
@@ -178,13 +209,13 @@ static int test_arm(double arm, int side, int turned, double tilt, double tx, do
             double fall = (lit - hypot(su, sv)) / 0.02 + 0.5;
             fall = fall < 0 ? 0 : fall > 1 ? 1 : fall;
             fall *= dark && c < tx + side * k * tan(a * side) && r > 235 ? 0.08 : 1;
-            P.px[(size_t)j * P.w + i] = (float)(fall * (800 + 200 * scene(c, r)) + 16 * (urand() - 0.5));
+            P.px[(size_t)j * P.w + i] = (float)(fall * (shelves ? 9 * shelf(c, r, 1) : 800 + 200 * scene(c, r)) + (shelves ? 80 : 16) * (urand() - 0.5));
         }
     }
     for (int j = 0; j < WH; j++) {
         for (int i = 0; i < WW; i++) {
             double c = i - WW / 2.0, r = j - WH / 2.0, m = 1 + barrel * (c * c + r * r) / (WW * WW / 4.0);
-            double v = 110 + 25 * scene(WW / 2.0 + c * m, WH / 2.0 + r * m);
+            double v = shelves ? shelf(WW / 2.0 + c * m, WH / 2.0 + r * m, 0) : 110 + 25 * scene(WW / 2.0 + c * m, WH / 2.0 + r * m);
             v *= dark && i < tx + side * k * tan(a * side) && j > 235 ? 0.08 : 1;
             W.px[j * WW + i] = (float)(v + 4 * (urand() - 0.5));
         }
@@ -202,9 +233,9 @@ static int test_arm(double arm, int side, int turned, double tilt, double tx, do
                 r = line.row[0] + line.row[1] * d;
             } else {
                 cm_warp_apply(&res->warp, (w - 1) / 2.0, (h - 1) / 2.0 + d, &c, &r);
-                c += d * 0.18 * sin(t);   // that path keeps the raw column, not the slit's tilt
+                c += d * zoom * sin(t);   // that path keeps the raw column, not the slit's tilt
             }
-            err = fmax(err, hypot(c - tx, r - (235 + 0.18 * d / cos(t))));
+            err = fmax(err, hypot(c - tx, r - (235 + zoom * d / cos(t))));
         }
     }
     // The outline of the camera's frame on the webcam, drawn on the viewfinder.
@@ -230,8 +261,8 @@ static int test_arm(double arm, int side, int turned, double tilt, double tx, do
         return ok;
     }
     // With an undistorted webcam it must be right to 2 pixels; distortion is not modelled.
-    int ok = rc == 0 && line.side == (arm > 0 ? side : 0) && err < (barrel > 0 ? 8 : 2) &&
-             (barrel > 0 || field_err < (lit < 1 ? 12 : 3));
+    int ok = rc == 0 && line.side == (arm > 0 ? side : 0) && err < (barrel > 0 ? 8 : shelves ? 6 : 2) &&
+             (barrel > 0 || field_err < (shelves ? 20 : lit < 1 ? 12 : 3));
     printf("arm %-28s %s  side %d, match %.3f, slit line error %.2f px, field %.2f px %s\n", name, ok ? "PASS" : "FAIL", line.side,
            res->ncc, err, field_err, res->error);
     free(res);
@@ -284,18 +315,21 @@ int main(void)
     }
     free(px);
     cm_img_free(&W);
-    ok &= test_arm(9.8, 1, 0, 0, 320, 0, 9, false, "right, 1280x800");
-    ok &= test_arm(9.8, -1, 0, 1.5, 325, 0, 9, false, "left, 1280x800, tilted");
-    ok &= test_arm(9.8, 1, 1, 0, 310, 0, 9, false, "right, 800x1280");
-    ok &= test_arm(9.8, -1, 1, -2, 330, 0, 9, false, "left, 800x1280, tilted");
-    ok &= test_arm(9.8, -1, 1, 0, 360, 0, 9, false, "left, webcam 40 px off");
-    ok &= test_arm(9.8, 1, 1, 0, 320, 0.03, 9, false, "right, webcam distortion");
-    ok &= test_arm(0, 1, 1, 0, 340, 0, 9, false, "straight, nothing to correct");
-    ok &= test_arm(9.8, 1, 1, 0, 320, 0, 0.18, false, "right, partly lit");
-    ok &= test_arm(9.8, -1, 1, 1.5, 325, 0, 0.18, false, "left, partly lit, tilted");
-    ok &= test_arm(9.8, 1, 0, 0, 325, 0, 0.18, false, "right, 1280x800, partly lit");
-    ok &= test_arm(9.8, 1, 1, 0, 320, 0, 9, true, "right, scene partly black");
-    ok &= test_arm(9.8, 1, 1, 0, 320, 0, 0.09, false, "right, dark frame refused");
+    ok &= test_arm(9.8, 1, 0, 0, 320, 0, 9, false, 0.18, false, "right, 1280x800");
+    ok &= test_arm(9.8, -1, 0, 1.5, 325, 0, 9, false, 0.18, false, "left, 1280x800, tilted");
+    ok &= test_arm(9.8, 1, 1, 0, 310, 0, 9, false, 0.18, false, "right, 800x1280");
+    ok &= test_arm(9.8, -1, 1, -2, 330, 0, 9, false, 0.18, false, "left, 800x1280, tilted");
+    ok &= test_arm(9.8, -1, 1, 0, 360, 0, 9, false, 0.18, false, "left, webcam 40 px off");
+    ok &= test_arm(9.8, 1, 1, 0, 320, 0.03, 9, false, 0.18, false, "right, webcam distortion");
+    ok &= test_arm(0, 1, 1, 0, 340, 0, 9, false, 0.18, false, "straight, nothing to correct");
+    ok &= test_arm(9.8, 1, 1, 0, 320, 0, 0.18, false, 0.18, false, "right, partly lit");
+    ok &= test_arm(9.8, -1, 1, 1.5, 325, 0, 0.18, false, 0.18, false, "left, partly lit, tilted");
+    ok &= test_arm(9.8, 1, 0, 0, 325, 0, 0.18, false, 0.18, false, "right, 1280x800, partly lit");
+    ok &= test_arm(9.8, 1, 1, 0, 320, 0, 9, true, 0.18, false, "right, scene partly black");
+    ok &= test_arm(9.8, 1, 1, 0, 320, 0, 0.09, false, 0.18, false, "right, dark frame refused");
+    ok &= test_arm(9.8, 1, 1, 0, 340, 0, 0.18, false, 0.37, true, "bookshelves, right");
+    ok &= test_arm(9.8, -1, 1, 1.5, 300, 0, 0.18, false, 0.37, true, "bookshelves, left, tilted");
+    ok &= test_arm(9.8, 1, 1, 0, 330, 0, 0.18, false, 0.25, true, "bookshelves, wider webcam");
     printf(ok ? "all passed\n" : "SOME FAILED\n");
     return ok ? 0 : 1;
 }

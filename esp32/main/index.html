@@ -15,7 +15,9 @@
   #calSteps { counter-reset: step; }
   .calStep { counter-increment: step; }
   .calStep b::before { content: counter(step) ". "; }
-  #overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; display: none; }
+  #overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; display: none; overflow: visible; }
+  /* Dark room around the picture, for the part of the camera's field that the webcam does not see. */
+  #vfbox { display: inline-block; max-width: 100%; box-sizing: border-box; background: #333; line-height: 0; }
   #overlay polygon, #overlay path { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
   #overlay .halo { stroke: black; stroke-opacity: 0.5; stroke-width: 5; }
   #overlay #fieldShape { fill: cyan; fill-opacity: 0.1; }
@@ -30,7 +32,7 @@
 
 <fieldset>
   <legend>Viewfinder (USB webcam)</legend>
-  <div id="vfwrap" style="position:relative; display:inline-block; max-width:100%">
+  <div id="vfbox"><div id="vfwrap" style="position:relative; display:inline-block; max-width:100%">
     <img id="vf" alt="" style="display:block; max-width:100%">
     <div id="target" style="position:absolute; display:none; border:2px solid red; border-radius:50%; box-sizing:border-box"></div>
     <svg id="overlay" preserveAspectRatio="none">
@@ -41,7 +43,7 @@
       <text id="fieldLabel" fill="cyan">camera field</text>
       <text id="slitLabel" fill="lime">slit</text>
     </svg>
-  </div>
+  </div></div>
   <div id="vfMsg" style="font-family:monospace; white-space:pre-wrap; background:#fff3cd; padding:8px; display:none"></div>
   <details id="usbLogBox"><summary>USB log</summary><div id="usbLog" style="font-family:monospace; white-space:pre-wrap; background:#f3f3f3; padding:8px; font-size:small"></div></details>
   <div id="slitNote" style="font-size:small"></div>
@@ -215,7 +217,18 @@ let cal = null;
 let pickingOffset = false;
 function placeOverlay() {
   const img = document.getElementById('vf');
-  if (!img.naturalHeight) return;
+  const box = document.getElementById('vfbox');
+  if (!img.naturalHeight) {
+    box.style.padding = img.style.width = '';
+    return;
+  }
+  // Shrink the picture as far as needed to fit the room around it on the page.
+  const room = cal && cal.registration ? fieldRoom : [0, 0, 0, 0];   // left, top, right, bottom, in pictures
+  const avail = box.parentElement.clientWidth - parseFloat(getComputedStyle(box.parentElement).paddingLeft) * 2;
+  const width = Math.min(img.naturalWidth, avail / (1 + room[0] + room[2]));
+  const height = width * img.naturalHeight / img.naturalWidth;
+  img.style.width = width + 'px';
+  box.style.padding = [room[1] * height, room[2] * width, room[3] * height, room[0] * width].map(v => v + 'px').join(' ');
   const k = img.clientHeight / img.naturalHeight;
   const t = document.getElementById('target');
   if (cal && cal.loaded && cal.target.center[0] >= 0) {
@@ -230,31 +243,21 @@ function placeOverlay() {
   }
   document.getElementById('overlay').style.display = cal && cal.registration ? 'block' : 'none';
 }
-// The part of a polygon inside the picture, one side of the picture at a time.
-function clipToPicture(pts, w, h) {
-  const m = 1.5;   // so that the line along the edge is seen
-  const sides = [p => p[0] - m, p => w - m - p[0], p => p[1] - m, p => h - m - p[1]];
-  for (const inside of sides) {
-    const out = [];
-    pts.forEach((p, i) => {
-      const q = pts[(i + 1) % pts.length], a = inside(p), b = inside(q);
-      if (a >= 0) out.push(p);
-      if ((a >= 0) !== (b >= 0)) out.push([p[0] + (q[0] - p[0]) * a / (a - b), p[1] + (q[1] - p[1]) * a / (a - b)]);
-    });
-    pts = out;
-  }
-  return pts;
-}
-// The registration on the viewfinder: the outline of what the hyperspectral camera saw, and the
+// Room needed on each side of the picture to show the whole field: left, top, right, bottom, as
+// shares of the picture. At most a whole picture, in case the field is far off.
+let fieldRoom = [0, 0, 0, 0];
+// The registration on the viewfinder: the outline of the hyperspectral camera's whole sensor, and the
 // slit as a line with a bar across each end. In pixels of the webcam frame it was made with.
 function drawRegistration() {
   if (!cal.registration) return;
   const $ = (id) => document.getElementById(id);
   const [w, h] = cal.registration.webcam_size;
   $('overlay').setAttribute('viewBox', `0 0 ${w} ${h}`);
-  // Often part of the field is outside the webcam's picture: close the outline along the edge.
-  const shape = clipToPicture(cal.field, w, h);
-  const field = shape.map(p => p.join(',')).join(' ');
+  const field = cal.field.map(p => p.join(',')).join(' ');
+  const all = cal.field.concat(cal.slit_line), xs = all.map(p => p[0]), ys = all.map(p => p[1]);
+  const m = 10;   // so that the outline is not right at the edge
+  const share = (over, size) => over > 0 ? Math.min((over + m) / size, 1) : 0;
+  fieldRoom = [share(-Math.min(...xs), w), share(-Math.min(...ys), h), share(Math.max(...xs) - w, w), share(Math.max(...ys) - h, h)];
   $('fieldShape').setAttribute('points', field);
   $('fieldEdge').setAttribute('points', field);
   const s = cal.slit_line, a = s[0], b = s[s.length - 1];
@@ -264,13 +267,13 @@ function drawRegistration() {
   const d = 'M' + s.map(p => p.join(',')).join('L') + bar(a) + bar(b);
   $('slitHalo').setAttribute('d', d);
   $('slitPath').setAttribute('d', d);
-  // Labels next to what they name, but always inside the picture.
+  // Labels next to what they name, but always inside the picture and its room.
   const put = (el, x, y) => {
-    el.setAttribute('x', Math.min(Math.max(x, 4), w - (el === $('slitLabel') ? 30 : 100)));
-    el.setAttribute('y', Math.min(Math.max(y, 16), h - 6));
+    el.setAttribute('x', Math.min(Math.max(x, 4 - fieldRoom[0] * w), w * (1 + fieldRoom[2]) - (el === $('slitLabel') ? 30 : 100)));
+    el.setAttribute('y', Math.min(Math.max(y, 16 - fieldRoom[1] * h), h * (1 + fieldRoom[3]) - 6));
   };
-  $('fieldLabel').style.display = shape.length ? '' : 'none';
-  put($('fieldLabel'), Math.min(...shape.map(p => p[0])) + 6, Math.min(...shape.map(p => p[1])) + 18);
+  const left = Math.min(...cal.field.map(p => p[0])), top = Math.min(...cal.field.map(p => p[1]));
+  put($('fieldLabel'), left + 6, top + 18);
   const mid = s[s.length >> 1];
   put($('slitLabel'), mid[0] + 8, mid[1]);
 }
@@ -281,7 +284,7 @@ function showCal() {
   const angled = cal.registration ? cal.registration.arm_side !== 0 : cal.arm_angle_deg > 0;
   for (const id of ['slitStep', 'slitClear']) document.getElementById(id).style.display = angled ? 'none' : '';
   document.getElementById('slitNote').textContent = cal.registration
-    ? `Blue outline: estimated field of the hyperspectral camera, as it was with the grating out. ` +
+    ? `Blue outline: the whole sensor of the hyperspectral camera, with any part the lenses leave dark, as it was with the grating out. ` +
       `Green line: where the slit falls (registered ${cal.registration.time}, match ${cal.registration.ncc}` +
       (cal.registration.arm_side ? '; the telescope arm is angled, so the slit is off to one side of the field).' : ').')
     : 'No registration yet: scans use the centre column of the webcam.';

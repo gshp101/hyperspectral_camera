@@ -469,8 +469,8 @@ device", move the webcam to another port or move the jumper. Any
 UVC webcam that offers MJPEG at the configured size works (default 640x480 at 30 fps,
 menuconfig -> Hyperspectral scanner -> USB webcam). It can be plugged in or out at any time.
 
-- **Viewfinder:** the page shows the live picture with the scan band drawn as two red lines.
-  The band rows default to the Pi calibration (`scan` = 103 to 318). The page asks for one
+- **Viewfinder:** the page shows the live picture. After a registration (below) it also shows the
+  field of the hyperspectral camera and the slit. The page asks for one
   frame after another on port 81 (web port + 1), so several browsers can watch at once.
 - **Line grab:** for the scan, each frame is decoded by the P4's hardware JPEG decoder and
   its centre column is kept, as `doScan` did on the Pi. **Test line grab** on the page runs
@@ -527,8 +527,7 @@ python3 tools/convert_calibration.py ../code/CameraPi/pi2web_calibration2.pkl ca
 ```
 
 At boot the scanner reads `hsi/calibration.json` and takes from it the raw window
-(`hsiInfo` ul/lr, padded by 2 pixels like `captureServer.py`), the scan band drawn on
-the viewfinder, the target circle and the webcam offset. Without the file it uses the
+(`hsiInfo` ul/lr, padded by 2 pixels like `captureServer.py`), the target circle and the webcam offset. Without the file it uses the
 menuconfig defaults, which are the same numbers from `pi2web_calibration2.pkl`. The
 wavelength list and the pi-to-webcam polynomial are kept in the JSON for later tools.
 
@@ -550,7 +549,8 @@ into `hsi/calibration.json` (created if the card has none) and are used by every
    Fourier-Mellin search, or a patch search when the HQ camera sees only a small part of the
    webcam's view, then an affine and a quadratic fit to the image intensities). It
    reports how well the two matched (above 0.5 is good), and the viewfinder then shows the
-   slit as a green line. Can take a minute or two; keep the scanner and the scene still.
+   estimated field of the hyperspectral camera as a blue outline and the slit as a green line,
+   until the registration is cleared or taken again. Can take a minute or two; keep the scanner and the scene still.
 
    **Camera orientation.** The same shot finds which way up the hyperspectral camera is mounted
    compared to the webcam: any quarter turn, clockwise or counterclockwise, mirrored or not.
@@ -576,11 +576,16 @@ into `hsi/calibration.json` (created if the card has none) and are used by every
    distortion is not corrected and can move the line a few pixels. If the lenses light only part
    of the sensor, only that part is matched; too little of it is refused.
 
+   The blue outline is the camera's whole frame as it was in the snapshot, with the grating out,
+   so with the angled arm the slit is beside it or near its edge, not in its middle. Where the
+   lenses lit only part of the frame, the rest of the outline is carried on from that part.
+
    *Check:* the green line should stand upright near the middle of the viewfinder. With slit and
    grating back in, put a small lamp in the scene and turn the scanner until the lamp is on the
    green line: its spectrum should then be at its brightest in the camera check, and vanish when
    the lamp is moved off the line to either side.
-2. **Slit position** (optional; not needed, and refused, with an angled arm; grating out, slit in, evenly lit). **Find slit** locates the
+2. **Slit position** (only with a straight arm, and optional; the page hides this step with an angled
+   one, where the camera cannot see the slit; grating out, slit in, evenly lit). **Find slit** locates the
    slit line on the HQ camera frame. Without it the slit is taken to be at the centre column
    of the frame. If the line runs sideways, it asks for the registration snapshot first. It can
    also be typed in by hand.

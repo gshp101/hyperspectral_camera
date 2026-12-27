@@ -122,8 +122,6 @@ static void set_defaults(void)
         s_cal.win_x0 = s_cal.win_y0 = s_cal.win_x1 = s_cal.win_y1 = 0;   // whole frames
         s_cal.window_mapped = false;
     }
-    s_cal.band_top = CONFIG_HSI_FOV_BAND_TOP;
-    s_cal.band_bottom = CONFIG_HSI_FOV_BAND_BOTTOM;
     s_cal.target_x = -1;   // no target until a calibration is loaded
     s_cal.target_y = -1;
     slit_default(&s_cal.slit);
@@ -222,6 +220,13 @@ static void load_registration(const cJSON *o)
     r->scale = get_num(o, "scale", 0);
     r->rotation_deg = get_num(o, "rotation_deg", 0);
     r->mirrored = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "mirrored"));
+    // Files from before "matched" was kept: take the whole frame.
+    double *m = r->matched;
+    if (get_nums(o, "matched", m, 4) != 4 || m[2] <= m[0] || m[3] <= m[1]) {
+        m[0] = m[1] = 0;
+        m[2] = s_cal.raw_w;
+        m[3] = s_cal.raw_h;
+    }
     const cJSON *arm = cJSON_GetObjectItemCaseSensitive(o, "arm");
     if (get_nums(arm, "col", r->arm.col, 2) == 2 && get_nums(arm, "row", r->arm.row, 2) == 2) {
         r->arm.cy = get_num(arm, "cy", s_cal.raw_h / 2.0);
@@ -375,7 +380,7 @@ esp_err_t calibration_load(void)
     size_t len = 0;
     char *text = read_file(CAL_PATH, &len);
     if (!text) {
-        ESP_LOGW(TAG, "no %s, using the Kconfig window and band", CAL_PATH);
+        ESP_LOGW(TAG, "no %s, using the Kconfig window", CAL_PATH);
         return ESP_ERR_NOT_FOUND;
     }
     cJSON *root = cJSON_ParseWithLength(text, len);
@@ -386,10 +391,10 @@ esp_err_t calibration_load(void)
     }
     s_json = root;
     apply_json(root);
-    ESP_LOGI(TAG, "loaded %s for the %s: window %u,%u-%u,%u%s band %d-%d target %d,%d offset %d,%d, registration %s, smile %s, "
+    ESP_LOGI(TAG, "loaded %s for the %s: window %u,%u-%u,%u%s target %d,%d offset %d,%d, registration %s, smile %s, "
              "wavelength %s",
              CAL_PATH, s_cal.sensor, s_cal.win_x0, s_cal.win_y0, s_cal.win_x1, s_cal.win_y1,
-             s_cal.window_mapped ? " (moved from another frame)" : "", s_cal.band_top, s_cal.band_bottom,
+             s_cal.window_mapped ? " (moved from another frame)" : "",
              s_cal.target_x, s_cal.target_y, s_cal.offset_x, s_cal.offset_y, s_cal.reg.valid ? "yes" : "no",
              s_cal.smile.valid ? "yes" : "no", s_cal.wl.valid ? "yes" : "no");
     return ESP_OK;
@@ -412,10 +417,6 @@ static void apply_json(const cJSON *root)
             f.h = fh;
         }
         set_window(a, b, c, d, &f);
-    }
-    if (get_pair(root, "scan_band", &a, &b) && b > a) {
-        s_cal.band_top = a;
-        s_cal.band_bottom = b;
     }
     const cJSON *target = cJSON_GetObjectItemCaseSensitive(root, "target");
     if (get_pair(target, "center", &a, &b)) {
@@ -550,6 +551,7 @@ esp_err_t calibration_save_registration(const cal_registration_t *r)
     cJSON_AddItemToObject(o, "row", doubles(w->row, nb));
     cJSON_AddItemToObject(o, "webcam_size", cJSON_CreateIntArray((const int[]){r->webcam_w, r->webcam_h}, 2));
     cJSON_AddItemToObject(o, "picam_size", cJSON_CreateIntArray((const int[]){s_cal.raw_w, s_cal.raw_h}, 2));
+    cJSON_AddItemToObject(o, "matched", doubles(r->matched, 4));
     cJSON_AddNumberToObject(o, "ncc", r->ncc);
     cJSON_AddNumberToObject(o, "overlap", r->overlap);
     cJSON_AddNumberToObject(o, "scale", r->scale);
@@ -816,5 +818,14 @@ bool calibration_webcam_point(double y, double *col, double *row)
         return true;
     }
     cm_warp_apply(&s_cal.reg.warp, calibration_slit_x(y), y, col, row);
+    return true;
+}
+
+bool calibration_field_outline(int per_edge, double (*pts)[2])
+{
+    if (!s_cal.reg.valid) {
+        return false;
+    }
+    cm_warp_outline(&s_cal.reg.warp, s_cal.raw_w, s_cal.raw_h, s_cal.reg.matched, per_edge, pts);
     return true;
 }

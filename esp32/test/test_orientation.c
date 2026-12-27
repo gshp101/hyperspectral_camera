@@ -207,6 +207,20 @@ static int test_arm(double arm, int side, int turned, double tilt, double tx, do
             err = fmax(err, hypot(c - tx, r - (235 + 0.18 * d / cos(t))));
         }
     }
+    // The outline of the camera's frame on the webcam, drawn on the viewfinder.
+    double field_err = 0, pts[4 * 8][2];
+    const double matched[4] = {res->x0, res->y0, res->x1, res->y1};
+    cm_warp_outline(&res->warp, w, h, matched, 8, pts);
+    for (int e = 0; e < 4; e++) {
+        for (int i = 0; i < 8; i++) {
+            const double f = i / 8.0;
+            const double fx = e == 0 ? f : e == 1 ? 1 : e == 2 ? 1 - f : 0, fy = e == 0 ? 0 : e == 1 ? f : e == 2 ? 1 : 1 - f;
+            const double x = (fx - 0.5) * (w - 1) / lens, y = (fy - 0.5) * (h - 1) / lens;
+            const double u = cos(t) * x - sin(t) * y, v = sin(t) * x + cos(t) * y, z = cos(a) + u * sin(a);
+            const double c = tx + k * (u * cos(a) - sin(a)) / z, r = 235 + k * v / z;
+            field_err = fmax(field_err, hypot(pts[8 * e + i][0] - c, pts[8 * e + i][1] - r));
+        }
+    }
     if (lit < 0.1) {   // hardly anything lit: must be refused
         int ok = rc != 0;
         printf("arm %-28s %s  %s\n", name, ok ? "PASS" : "FAIL", res->error);
@@ -216,9 +230,10 @@ static int test_arm(double arm, int side, int turned, double tilt, double tx, do
         return ok;
     }
     // With an undistorted webcam it must be right to 2 pixels; distortion is not modelled.
-    int ok = rc == 0 && line.side == (arm > 0 ? side : 0) && err < (barrel > 0 ? 8 : 2);
-    printf("arm %-28s %s  side %d, match %.3f, slit line error %.2f px %s\n", name, ok ? "PASS" : "FAIL", line.side,
-           res->ncc, err, res->error);
+    int ok = rc == 0 && line.side == (arm > 0 ? side : 0) && err < (barrel > 0 ? 8 : 2) &&
+             (barrel > 0 || field_err < (lit < 1 ? 12 : 3));
+    printf("arm %-28s %s  side %d, match %.3f, slit line error %.2f px, field %.2f px %s\n", name, ok ? "PASS" : "FAIL", line.side,
+           res->ncc, err, field_err, res->error);
     free(res);
     cm_img_free(&P);
     cm_img_free(&W);

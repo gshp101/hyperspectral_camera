@@ -165,6 +165,33 @@ void cm_warp_apply(const cm_warp_t *w, double x, double y, double *col, double *
     *row = r;
 }
 
+static double clampd(double v, double lo, double hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+void cm_warp_outline(const cm_warp_t *w, double raw_w, double raw_h, const double matched[4], int per_edge,
+                     double (*pts)[2])
+{
+    const double cx[4] = {0, raw_w - 1, raw_w - 1, 0}, cy[4] = {0, 0, raw_h - 1, raw_h - 1};
+    for (int e = 0; e < 4; e++) {
+        for (int i = 0; i < per_edge; i++) {
+            const double f = (double)i / per_edge;
+            const double x = cx[e] + f * (cx[(e + 1) % 4] - cx[e]), y = cy[e] + f * (cy[(e + 1) % 4] - cy[e]);
+            // The map at the nearest matched point, plus its slope there times the rest of the way.
+            // Central differences of a quadratic are exact.
+            const double x0 = clampd(x, matched[0], matched[2] - 1), y0 = clampd(y, matched[1], matched[3] - 1);
+            double c, r, c1, r1, c2, r2;
+            cm_warp_apply(w, x0, y0, &c, &r);
+            cm_warp_apply(w, x0 + (x - x0), y0 + (y - y0), &c1, &r1);
+            cm_warp_apply(w, x0 - (x - x0), y0 - (y - y0), &c2, &r2);
+            double *p = pts[e * per_edge + i];
+            p[0] = c + (c1 - c2) / 2;
+            p[1] = r + (r1 - r2) / 2;
+        }
+    }
+}
+
 // ---- FFT (radix 2, in place) ----
 
 static float s_tw_re[FM_N / 2], s_tw_im[FM_N / 2];

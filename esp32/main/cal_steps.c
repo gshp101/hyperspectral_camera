@@ -348,6 +348,7 @@ static void do_registration(void)
         .scale = res->scale,
         .rotation_deg = res->rotation_deg,
         .mirrored = res->mirrored,
+        .matched = {res->x0, res->y0, res->x1, res->y1},
         .exposure_us = fr.exposure_us,
     };
     const double lens_px = CONFIG_HSI_CAM_LENS_TENTHS_MM * 100.0 / hsi_sensor_pixel_um(hsi_camera_sensor());
@@ -386,8 +387,9 @@ static void do_registration(void)
                  res->lit * 100);
     }
     if (turn) {
-        snprintf(tip, sizeof(tip), " This is a new orientation: frames are now %ux%u, window %u,%u-%u,%u. Take the slit, smile "
-                 "and wavelength shots again.", cal->raw_w, cal->raw_h, cal->win_x0, cal->win_y0, cal->win_x1, cal->win_y1);
+        snprintf(tip, sizeof(tip), " This is a new orientation: frames are now %ux%u, window %u,%u-%u,%u. Take the %ssmile "
+                 "and wavelength shots again.", cal->raw_w, cal->raw_h, cal->win_x0, cal->win_y0, cal->win_x1, cal->win_y1,
+                 reg.arm.side ? "" : "slit, ");
     }
     char msg[900];
     snprintf(msg, sizeof(msg),

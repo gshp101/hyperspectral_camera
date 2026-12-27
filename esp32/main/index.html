@@ -11,6 +11,17 @@
   input, select { margin: 4px 0; }
   #status, #result, #motor, #scan, #calStatus { white-space: pre-wrap; font-family: monospace; background: #f3f3f3; padding: 8px; }
   td { padding: 2px 8px; }
+  /* Numbers the calibration steps that are shown. */
+  #calSteps { counter-reset: step; }
+  .calStep { counter-increment: step; }
+  .calStep b::before { content: counter(step) ". "; }
+  #overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; display: none; }
+  #overlay polygon, #overlay path { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
+  #overlay .halo { stroke: black; stroke-opacity: 0.5; stroke-width: 5; }
+  #overlay #fieldShape { fill: cyan; fill-opacity: 0.1; }
+  #fieldEdge { stroke: cyan; }
+  #slitPath { stroke: lime; }
+  #overlay text { font: bold 15px system-ui, sans-serif; stroke: black; stroke-width: 3px; paint-order: stroke; }
 </style>
 </head>
 <body>
@@ -21,11 +32,14 @@
   <legend>Viewfinder (USB webcam)</legend>
   <div id="vfwrap" style="position:relative; display:inline-block; max-width:100%">
     <img id="vf" alt="" style="display:block; max-width:100%">
-    <div id="bandTop" style="position:absolute; left:0; right:0; border-top:2px solid red"></div>
-    <div id="bandBottom" style="position:absolute; left:0; right:0; border-top:2px solid red"></div>
     <div id="target" style="position:absolute; display:none; border:2px solid red; border-radius:50%; box-sizing:border-box"></div>
-    <svg id="slitLine" style="position:absolute; left:0; top:0; width:100%; height:100%; pointer-events:none; display:none">
-      <polyline fill="none" stroke="lime" stroke-width="2"></polyline>
+    <svg id="overlay" preserveAspectRatio="none">
+      <polygon id="fieldShape" class="halo"></polygon>
+      <polygon id="fieldEdge"></polygon>
+      <path id="slitHalo" class="halo"></path>
+      <path id="slitPath"></path>
+      <text id="fieldLabel" fill="cyan">camera field</text>
+      <text id="slitLabel" fill="lime">slit</text>
     </svg>
   </div>
   <div id="vfMsg" style="font-family:monospace; white-space:pre-wrap; background:#fff3cd; padding:8px; display:none"></div>
@@ -69,25 +83,26 @@
   <div id="scan">idle</div>
 </fieldset>
 
-<fieldset>
+<fieldset id="calSteps">
   <legend>Calibration</legend>
-  <p><b>1. Registration.</b> Take the slit and the grating out. Point the scanner at a flat, well lit,
+  <p class="calStep"><b>Registration.</b> Take the slit and the grating out. Point the scanner at a flat, well lit,
   detailed scene (a poster or a newspaper works) at your usual scanning distance. Both cameras take
   a snapshot. The scanner finds which way up the hyperspectral camera is mounted, turns its picture to
   match the webcam, and works out which webcam pixel sees each row of the slit. Keep everything still
   until it is done (a minute or two). Do this first whenever the camera has been moved.</p>
   <button id="calReg">Take registration snapshot</button>
-  <p><b>2. Slit position</b> (optional; not needed with the angled telescope arm of the printed parts,
-  which step 1 corrects for). With the grating still out, put the slit back and light it
+  <div id="slitStep" class="calStep" style="display:none">
+  <p><b>Slit position</b> (optional). With the grating still out, put the slit back and light it
   evenly. Without this the slit is taken to be at the centre of the hyperspectral camera frame.</p>
   <button id="calSlit">Find slit</button>
   or set it by hand: column <input id="slitX" type="number" step="0.1" min="0" max="2027" style="width:6em">
   <button id="slitSet">Set</button>
-  <p><b>3. Smile.</b> Slit and grating in. Point at a broadband source that fills the slit: daylight
+  </div>
+  <p class="calStep"><b>Smile.</b> Slit and grating in. Point at a broadband source that fills the slit: daylight
   (a white card in sun, or the sky) is best, because its absorption lines give sharp features.
   A halogen lamp also works. One shot measures how far the spectrum shifts on each row.</p>
   <button id="calSmile">Take smile shot</button>
-  <p><b>4. Wavelength.</b> Slit and grating in, after the smile. Put a fluorescent lamp (a tube or
+  <p class="calStep"><b>Wavelength.</b> Slit and grating in, after the smile. Put a fluorescent lamp (a tube or
   an energy-saving bulb, switched on) in the scene and scan across it. The scanner finds the lamp's
   mercury lines (405, 436, 546, 577 nm) and phosphor lines (488, 543, 612 nm) and works out the
   wavelength of every column. A sweep of 0 holds still: point the slit straight at the lamp.</p>
@@ -97,7 +112,7 @@
   <label for="calExposure">Exposure (µs)</label> <input id="calExposure" type="number" value="0" min="0" max="1000000">
   (0 = automatic)<br>
   Clear: <button class="calClear" data-what="registration">registration</button>
-  <button class="calClear" data-what="slit">slit</button>
+  <button class="calClear" data-what="slit" id="slitClear" style="display:none">slit</button>
   <button class="calClear" data-what="smile">smile</button>
   <button class="calClear" data-what="wavelength">wavelength</button>
   <button class="calClear" data-what="orientation">camera orientation</button>
@@ -196,15 +211,12 @@ document.getElementById('move').onclick = () =>
 document.getElementById('motorSleep').onclick = () => motorPost('/api/motor/sleep');
 setInterval(refreshMotor, 1000);
 refreshMotor();
-let band = null;
 let cal = null;
 let pickingOffset = false;
-function placeBand() {
+function placeOverlay() {
   const img = document.getElementById('vf');
-  if (!band || !img.naturalHeight) return;
+  if (!img.naturalHeight) return;
   const k = img.clientHeight / img.naturalHeight;
-  document.getElementById('bandTop').style.top = (band[0] * k) + 'px';
-  document.getElementById('bandBottom').style.top = (band[1] * k) + 'px';
   const t = document.getElementById('target');
   if (cal && cal.loaded && cal.target.center[0] >= 0) {
     // Same as the Pi viewfinder: target centre plus the webcam offset, in webcam pixels.
@@ -216,20 +228,45 @@ function placeBand() {
   } else {
     t.style.display = 'none';
   }
-  const svg = document.getElementById('slitLine');
-  if (cal && cal.slit_line) {
-    svg.setAttribute('viewBox', `0 0 ${img.naturalWidth} ${img.naturalHeight}`);
-    svg.setAttribute('preserveAspectRatio', 'none');
-    svg.firstElementChild.setAttribute('points', cal.slit_line.map(p => p.join(',')).join(' '));
-    svg.style.display = 'block';
-  } else {
-    svg.style.display = 'none';
-  }
+  document.getElementById('overlay').style.display = cal && cal.registration ? 'block' : 'none';
+}
+// The registration on the viewfinder: the outline of what the hyperspectral camera saw, and the
+// slit as a line with a bar across each end. In pixels of the webcam frame it was made with.
+function drawRegistration() {
+  if (!cal.registration) return;
+  const $ = (id) => document.getElementById(id);
+  const [w, h] = cal.registration.webcam_size;
+  $('overlay').setAttribute('viewBox', `0 0 ${w} ${h}`);
+  const field = cal.field.map(p => p.join(',')).join(' ');
+  $('fieldShape').setAttribute('points', field);
+  $('fieldEdge').setAttribute('points', field);
+  const s = cal.slit_line, a = s[0], b = s[s.length - 1];
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+  const nx = (b[1] - a[1]) / len * 8, ny = -(b[0] - a[0]) / len * 8;
+  const bar = (p) => `M${p[0] - nx},${p[1] - ny}L${p[0] + nx},${p[1] + ny}`;
+  const d = 'M' + s.map(p => p.join(',')).join('L') + bar(a) + bar(b);
+  $('slitHalo').setAttribute('d', d);
+  $('slitPath').setAttribute('d', d);
+  // Labels next to what they name, but always inside the picture.
+  const put = (el, x, y) => {
+    el.setAttribute('x', Math.min(Math.max(x, 4), w - (el === $('slitLabel') ? 30 : 100)));
+    el.setAttribute('y', Math.min(Math.max(y, 16), h - 6));
+  };
+  const xs = cal.field.map(p => p[0]), ys = cal.field.map(p => p[1]);
+  put($('fieldLabel'), Math.max(Math.min(...xs), 0) + 6, Math.max(Math.min(...ys), 0) + 18);
+  const mid = s[s.length >> 1];
+  put($('slitLabel'), mid[0] + 8, mid[1]);
 }
 function showCal() {
+  drawRegistration();
+  // With an angled telescope arm the camera cannot see the slit while the grating is out, and the
+  // registration works out where it falls. So the slit step is only there for a straight arm.
+  const angled = cal.registration ? cal.registration.arm_side !== 0 : cal.arm_angle_deg > 0;
+  for (const id of ['slitStep', 'slitClear']) document.getElementById(id).style.display = angled ? 'none' : '';
   document.getElementById('slitNote').textContent = cal.registration
-    ? `Green line: where the slit falls (registered ${cal.registration.time}, match ${cal.registration.ncc}` +
-      (cal.registration.arm_side ? ', corrected for the angled telescope arm).' : ').')
+    ? `Blue outline: estimated field of the hyperspectral camera, as it was with the grating out. ` +
+      `Green line: where the slit falls (registered ${cal.registration.time}, match ${cal.registration.ncc}` +
+      (cal.registration.arm_side ? '; the telescope arm is angled, so the slit is off to one side of the field).' : ').')
     : 'No registration yet: scans use the centre column of the webcam.';
   if (document.activeElement !== document.getElementById('slitX'))
     document.getElementById('slitX').value = cal.slit.x.toFixed(1);
@@ -248,7 +285,7 @@ async function loadCalibration() {
   const r = await fetch('/api/calibration');
   cal = await r.json();
   showCal();
-  placeBand();
+  placeOverlay();
 }
 document.getElementById('setOffset').onclick = () => {
   pickingOffset = true;
@@ -267,7 +304,7 @@ document.getElementById('vf').onclick = async (ev) => {
   } else {
     cal = j;
     showCal();
-    placeBand();
+    placeOverlay();
   }
 };
 loadCalibration();
@@ -305,7 +342,7 @@ async function viewfinderLoop() {
       await probe.decode().catch(() => { throw new Error(`the webcam's frames are damaged (${blob.size} bytes)`); });
       if (vfUrl) {
         await new Promise((res) => { img.onload = img.onerror = res; img.src = url; });
-        placeBand();
+        placeOverlay();
       }
       fails = 0;
       vfProblem = '';
@@ -331,7 +368,6 @@ async function pollWebcam() {
   } catch (e) {
     return;
   }
-  band = [w.band_top, w.band_bottom];
   document.getElementById('usbLog').textContent = (w.usb_log || []).join('\n') || '(nothing yet)';
   const live = w.connected && w.frames > 0;
   document.getElementById('webcamInfo').textContent = w.connected
@@ -353,8 +389,8 @@ async function pollWebcam() {
   msg.style.display = vfProblem ? 'block' : 'none';
 }
 setInterval(pollWebcam, 2000);
-window.addEventListener('resize', placeBand);
-setInterval(placeBand, 1000);
+window.addEventListener('resize', placeOverlay);
+setInterval(placeOverlay, 1000);
 document.getElementById('webcamTest').onclick = async () => {
   const r = await fetch('/api/webcam/test');
   document.getElementById('webcamTestResult').textContent = JSON.stringify(await r.json());
@@ -498,7 +534,7 @@ async function calPost(url) {
   if (!r.ok) { alert(j.error); return; }
   cal = j;
   showCal();
-  placeBand();
+  placeOverlay();
 }
 document.getElementById('calReg').onclick = () => calStart('registration');
 document.getElementById('calSlit').onclick = () => calStart('slit');

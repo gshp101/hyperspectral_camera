@@ -143,15 +143,6 @@ menu "Hyperspectral scanner"
         config HSI_WEBCAM_FPS
             int "Frames per second (0 = camera default)"
             default 30
-        config HSI_FOV_BAND_TOP
-            int "Scan band top row in the webcam image"
-            default 103
-            help
-                The rows between top and bottom are what the hyperspectral camera
-                sees. Defaults are from the Pi calibration file (calibrationInfo['scan']).
-        config HSI_FOV_BAND_BOTTOM
-            int "Scan band bottom row in the webcam image"
-            default 318
     endmenu
 
     menu "Scan"

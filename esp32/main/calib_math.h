@@ -45,6 +45,13 @@ typedef struct {
 
 void cm_warp_apply(const cm_warp_t *w, double x, double y, double *col, double *row);
 
+// Outline of the whole raw frame on the webcam image: each edge as per_edge points, clockwise from
+// the frame's top left corner, so 4 * per_edge points. matched = x0,y0,x1,y1 of the part of the
+// frame the map was fitted on; beyond it the map is carried on in a straight line, because a
+// quadratic bends away where nothing holds it.
+void cm_warp_outline(const cm_warp_t *w, double raw_w, double raw_h, const double matched[4], int per_edge,
+                     double (*pts)[2]);
+
 typedef struct {
     cm_warp_t warp;
     double ncc;               // normalised cross-correlation of the two images after registration

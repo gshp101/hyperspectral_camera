@@ -614,11 +614,10 @@ static esp_err_t webcam_status_get(httpd_req_t *req)
     }
     int n = snprintf(body, size,
              "{\"connected\":%s,\"width\":%u,\"height\":%u,\"fps\":%.1f,\"frames\":%lu,"
-             "\"stream_port\":%d,\"band_top\":%d,\"band_bottom\":%d,\"state\":\"%s\",\"usb_devices\":%d,"
+             "\"stream_port\":%d,\"state\":\"%s\",\"usb_devices\":%d,"
              "\"mjpeg_sizes\":\"%s\",\"usb_log\":",
              webcam_connected() ? "true" : "false", w, h, fps, (unsigned long)frames,
-             CONFIG_HSI_HTTP_PORT + 1, calibration_get()->band_top, calibration_get()->band_bottom, state,
-             webcam_usb_devices(), formats);
+             CONFIG_HSI_HTTP_PORT + 1, state, webcam_usb_devices(), formats);
     n += usb_diag_events_json(body + n, size - n - 2);
     snprintf(body + n, size - n, "}");
     esp_err_t err = send_json(req, "200 OK", body);
@@ -717,12 +716,14 @@ static esp_err_t start_viewfinder_server(void)
 
 // ---- Calibration ----
 
+#define FIELD_PER_EDGE 8   // points on each edge of the camera's outline on the viewfinder
+
 static esp_err_t calibration_get_handler(httpd_req_t *req)
 {
     const calibration_t *c = calibration_get();
     char src[2 * sizeof(c->source)];
     json_escape(c->source, src, sizeof(src));
-    const size_t size = 2304;
+    const size_t size = 4096;
     char *body = malloc(size);
     if (!body) {
         return httpd_resp_send_500(req);
@@ -734,14 +735,15 @@ static esp_err_t calibration_get_handler(httpd_req_t *req)
                      "{\"loaded\":%s,\"source\":\"%s\",\"sensor\":\"%s\",\"raw_size\":[%u,%u],\"ignored\":\"%s\","
                      "\"orientation\":{\"measured\":%s,\"code\":%d,\"turned_deg\":%d,\"mirrored\":%s,\"tilt_deg\":%.2f,"
                      "\"time\":\"%s\"},"
-                     "\"window\":{\"ul\":[%u,%u],\"lr\":[%u,%u],\"mapped\":%s},"
-                     "\"scan_band\":[%d,%d],\"target\":{\"center\":[%d,%d],\"radius\":%d},\"webcam_offset\":[%d,%d],"
+                     "\"arm_angle_deg\":%.1f,\"window\":{\"ul\":[%u,%u],\"lr\":[%u,%u],\"mapped\":%s},"
+                     "\"target\":{\"center\":[%d,%d],\"radius\":%d},\"webcam_offset\":[%d,%d],"
                      "\"slit\":{\"x\":%.2f,\"cy\":%.1f,\"dxdy\":%.5f,\"measured\":%s,\"time\":\"%s\"}",
                      c->loaded ? "true" : "false", src, c->sensor, c->raw_w, c->raw_h, c->ignored,
                      c->orientation.measured ? "true" : "false", cm_orient_code(c->orientation.orient), 90 * turns,
-                     mirrored ? "true" : "false", c->orientation.tilt_deg, c->orientation.time, c->win_x0, c->win_y0,
-                     c->win_x1, c->win_y1, c->window_mapped ? "true" : "false", c->band_top,
-                     c->band_bottom, c->target_x, c->target_y, c->target_r, c->offset_x, c->offset_y, c->slit.x,
+                     mirrored ? "true" : "false", c->orientation.tilt_deg, c->orientation.time, CONFIG_HSI_ARM_ANGLE_TENTHS / 10.0,
+                     c->win_x0, c->win_y0,
+                     c->win_x1, c->win_y1, c->window_mapped ? "true" : "false",
+                     c->target_x, c->target_y, c->target_r, c->offset_x, c->offset_y, c->slit.x,
                      c->slit.cy, c->slit.dxdy, c->slit.measured ? "true" : "false", c->slit.time);
     const cal_registration_t *r = &c->reg;
     if (r->valid) {
@@ -755,6 +757,13 @@ static esp_err_t calibration_get_handler(httpd_req_t *req)
             double col, row, y = c->win_y0 + (c->win_y1 - 1 - c->win_y0) * k / 8.0;
             calibration_webcam_point(y, &col, &row);
             n += snprintf(body + n, size - n, "%s[%.1f,%.1f]", k ? "," : "", col, row);
+        }
+        // The outline of its whole frame, as it looked with the grating out.
+        double field[4 * FIELD_PER_EDGE][2];
+        calibration_field_outline(FIELD_PER_EDGE, field);
+        n += snprintf(body + n, size - n, "],\"field\":[");
+        for (int k = 0; k < 4 * FIELD_PER_EDGE; k++) {
+            n += snprintf(body + n, size - n, "%s[%.1f,%.1f]", k ? "," : "", field[k][0], field[k][1]);
         }
         n += snprintf(body + n, size - n, "]");
     } else {

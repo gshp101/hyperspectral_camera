@@ -32,6 +32,7 @@ typedef struct {
     uint16_t webcam_w, webcam_h;      // webcam frame size it was made with
     float ncc, overlap, scale, rotation_deg;
     bool mirrored;
+    double matched[4];                // x0,y0,x1,y1: the lit part of the frame it was fitted on
     cm_arm_line_t arm;                // side != 0: where the slit falls, for an angled telescope arm
     uint32_t exposure_us;
     char time[24];
@@ -76,7 +77,6 @@ typedef struct {
     char ignored[64];            // sections taken with another sensor or orientation, e.g. "smile wavelength"
     char source[64];             // pickle the JSON was converted from
     uint16_t win_x0, win_y0, win_x1, win_y1;   // raw window (even numbers)
-    int16_t band_top, band_bottom;             // scan band rows on the webcam image
     int16_t target_x, target_y, target_r;      // viewfinder target circle (webcam pixels)
     int16_t offset_x, offset_y;                // webcam offset added to the target
     cal_registration_t reg;
@@ -118,6 +118,9 @@ double calibration_slit_x(double y);
 // telescope arm it comes from the registration's arm line and the slit section is not used.
 // False if there is no registration.
 bool calibration_webcam_point(double y, double *col, double *row);
+// Outline of the hyperspectral camera's whole frame on the webcam image, as the registration saw
+// it: 4 * per_edge points (see cm_warp_outline). False if there is no registration.
+bool calibration_field_outline(int per_edge, double (*pts)[2]);
 // Best guess of the wavelength map before a wavelength scan, as nm at column x0 plus nm_per_px
 // per column: the last wavelength fit, else the Pi's list, else the Pi's numbers.
 void calibration_wavelength_prior(double *x0, double *nm0, double *nm_per_px);

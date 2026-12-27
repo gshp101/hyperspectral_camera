@@ -6,7 +6,7 @@ for the ESP32 scanner. Copy the result to the SD card as hsi/calibration.json.
 
 Carries over what captureServer.py used:
   - hsiInfo ul/lr  -> raw window, padded by 2 pixels as captureServer.py did
-  - scan           -> scan band rows drawn on the webcam viewfinder
+  - scan           -> scan band rows on the webcam image (kept in the file, not used by the scanner)
   - singlePixelInformation center/radius -> viewfinder target circle
   - webcamOffset   -> offset added to the target
   - the pi->webcam polynomial (coeffs, degree, sourceDimensions) and the

@@ -55,6 +55,7 @@ void cm_warp_outline(const cm_warp_t *w, double raw_w, double raw_h, const doubl
 typedef struct {
     cm_warp_t warp;
     double ncc;               // normalised cross-correlation of the two images after registration
+    double detail;            // the same of the fine detail alone (edges, not bright and dark areas)
     double overlap;           // fraction of the picam image that lands on the webcam image
     double scale;             // webcam pixels per picam raw pixel
     double rotation_deg;      // rotation of the picam image on the webcam image

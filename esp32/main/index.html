@@ -89,7 +89,7 @@
   detailed scene (a poster or a newspaper works) at your usual scanning distance. Both cameras take
   a snapshot. The scanner finds which way up the hyperspectral camera is mounted, turns its picture to
   match the webcam, and works out which webcam pixel sees each row of the slit. Keep everything still
-  until it is done (a minute or two). Do this first whenever the camera has been moved.</p>
+  until it is done (a few minutes). Do this first whenever the camera has been moved.</p>
   <button id="calReg">Take registration snapshot</button>
   <div id="slitStep" class="calStep" style="display:none">
   <p><b>Slit position</b> (optional). With the grating still out, put the slit back and light it
@@ -230,6 +230,21 @@ function placeOverlay() {
   }
   document.getElementById('overlay').style.display = cal && cal.registration ? 'block' : 'none';
 }
+// The part of a polygon inside the picture, one side of the picture at a time.
+function clipToPicture(pts, w, h) {
+  const m = 1.5;   // so that the line along the edge is seen
+  const sides = [p => p[0] - m, p => w - m - p[0], p => p[1] - m, p => h - m - p[1]];
+  for (const inside of sides) {
+    const out = [];
+    pts.forEach((p, i) => {
+      const q = pts[(i + 1) % pts.length], a = inside(p), b = inside(q);
+      if (a >= 0) out.push(p);
+      if ((a >= 0) !== (b >= 0)) out.push([p[0] + (q[0] - p[0]) * a / (a - b), p[1] + (q[1] - p[1]) * a / (a - b)]);
+    });
+    pts = out;
+  }
+  return pts;
+}
 // The registration on the viewfinder: the outline of what the hyperspectral camera saw, and the
 // slit as a line with a bar across each end. In pixels of the webcam frame it was made with.
 function drawRegistration() {
@@ -237,7 +252,9 @@ function drawRegistration() {
   const $ = (id) => document.getElementById(id);
   const [w, h] = cal.registration.webcam_size;
   $('overlay').setAttribute('viewBox', `0 0 ${w} ${h}`);
-  const field = cal.field.map(p => p.join(',')).join(' ');
+  // Often part of the field is outside the webcam's picture: close the outline along the edge.
+  const shape = clipToPicture(cal.field, w, h);
+  const field = shape.map(p => p.join(',')).join(' ');
   $('fieldShape').setAttribute('points', field);
   $('fieldEdge').setAttribute('points', field);
   const s = cal.slit_line, a = s[0], b = s[s.length - 1];
@@ -252,8 +269,8 @@ function drawRegistration() {
     el.setAttribute('x', Math.min(Math.max(x, 4), w - (el === $('slitLabel') ? 30 : 100)));
     el.setAttribute('y', Math.min(Math.max(y, 16), h - 6));
   };
-  const xs = cal.field.map(p => p[0]), ys = cal.field.map(p => p[1]);
-  put($('fieldLabel'), Math.max(Math.min(...xs), 0) + 6, Math.max(Math.min(...ys), 0) + 18);
+  $('fieldLabel').style.display = shape.length ? '' : 'none';
+  put($('fieldLabel'), Math.min(...shape.map(p => p[0])) + 6, Math.min(...shape.map(p => p[1])) + 18);
   const mid = s[s.length >> 1];
   put($('slitLabel'), mid[0] + 8, mid[1]);
 }

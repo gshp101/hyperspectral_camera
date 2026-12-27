@@ -550,7 +550,12 @@ into `hsi/calibration.json` (created if the card has none) and are used by every
    webcam's view, then an affine and a quadratic fit to the image intensities). It
    reports how well the two matched (above 0.5 is good), and the viewfinder then shows the
    estimated field of the hyperspectral camera as a blue outline and the slit as a green line,
-   until the registration is cleared or taken again. Can take a minute or two; keep the scanner and the scene still.
+   until the registration is cleared or taken again. Can take a few minutes; keep the scanner and the scene still.
+
+   **False matches.** Shelves, blinds or tiles look alike in many places. So a match is judged by
+   its fine detail and by the area it covers, not by bright and dark areas, and a map that no pair of
+   cameras could have is thrown out. If no match is sure, the shot is refused and the last
+   registration stays. Check that the blue outline lies on what the camera really saw.
 
    **Camera orientation.** The same shot finds which way up the hyperspectral camera is mounted
    compared to the webcam: any quarter turn, clockwise or counterclockwise, mirrored or not.
@@ -578,7 +583,8 @@ into `hsi/calibration.json` (created if the card has none) and are used by every
 
    The blue outline is the camera's whole frame as it was in the snapshot, with the grating out,
    so with the angled arm the slit is beside it or near its edge, not in its middle. Where the
-   lenses lit only part of the frame, the rest of the outline is carried on from that part.
+   lenses lit only part of the frame, the rest of the outline is carried on from that part. Where the
+   frame reaches past the webcam picture, the outline follows the picture's edge.
 
    *Check:* the green line should stand upright near the middle of the viewfinder. With slit and
    grating back in, put a small lamp in the scene and turn the scanner until the lamp is on the
@@ -657,7 +663,7 @@ wavelength scans: a tri-phosphor lamp in a few frames of a daylight scene (with 
 colours, noise and a saturated frame), sharper lines, a starting guess 35 nm and 15% off, a
 mercury-only lamp, and a scan without a lamp that must be refused. `test_orientation` takes a
 simulated 1280x800 camera mounted in all 8 ways through the registration, the turning of its
-packed frames and the check afterwards.
+packed frames and the check afterwards, and registers on repeating bookshelves.
 
 ## Using it
 

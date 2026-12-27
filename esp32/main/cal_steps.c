@@ -288,11 +288,11 @@ static void do_registration(void)
         goto end;
     }
     s_st.state = CALSTATE_COMPUTING;
-    strlcpy(s_st.message, "matching the two pictures; this can take a minute or two", sizeof(s_st.message));
+    strlcpy(s_st.message, "matching the two pictures; this can take a few minutes", sizeof(s_st.message));
     int64_t t0 = esp_timer_get_time();
     int rc = cm_register(&P, &W, fr.width, fr.height, res);
-    ESP_LOGI(TAG, "registration took %lld ms: ncc %.3f overlap %.2f scale %.4f rotation %.2f mirrored %d",
-             (esp_timer_get_time() - t0) / 1000, res->ncc, res->overlap, res->scale, res->rotation_deg, res->mirrored);
+    ESP_LOGI(TAG, "registration took %lld ms: ncc %.3f detail %.3f overlap %.2f scale %.4f rotation %.2f mirrored %d",
+             (esp_timer_get_time() - t0) / 1000, res->ncc, res->detail, res->overlap, res->scale, res->rotation_deg, res->mirrored);
     if (rc != 0) {
         fail(res->error);
         goto end;

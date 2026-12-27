@@ -22,6 +22,8 @@
 #endif
 
 #define FM_N 256            // FFT size for the Fourier-Mellin search
+#define FM_SURE_NCC 0.95     // a match this good, over this share of the webcam image, needs no second look
+#define FM_SURE_AREA 0.1
 #define FM_PEAKS 3          // rotation/scale peaks tried per mirror setting
 
 static void set_err(char *dst, int len, const char *msg)
@@ -115,6 +117,56 @@ static bool blur121(cm_img_t *img)
         }
     }
     free(tmp);
+    return true;
+}
+
+// Leaves only the detail of the picture: each pixel's difference from the mean of its surroundings
+// (r pixels each way), over their spread. The two cameras see different colours and the lenses
+// darken towards the edge, so bright and dark areas can agree by chance where the detail does not.
+static bool local_norm(cm_img_t *img, int r)
+{
+    const int w = img->w, h = img->h, sw = w + 1;
+    double *s1 = CM_ALLOC((size_t)sw * (h + 1) * sizeof(double)), *s2 = CM_ALLOC((size_t)sw * (h + 1) * sizeof(double));
+    if (!s1 || !s2) {
+        free(s1);
+        free(s2);
+        return false;
+    }
+    double mean = 0;
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        mean += img->px[i];
+    }
+    mean /= (double)w * h;
+    memset(s1, 0, sw * sizeof(double));
+    memset(s2, 0, sw * sizeof(double));
+    for (int j = 0; j < h; j++) {
+        double a = 0, b = 0;
+        double *o1 = s1 + (size_t)(j + 1) * sw, *o2 = s2 + (size_t)(j + 1) * sw;
+        o1[0] = o2[0] = 0;
+        for (int i = 0; i < w; i++) {
+            const double v = img->px[(size_t)j * w + i] - mean;
+            a += v;
+            b += v * v;
+            o1[i + 1] = o1[i + 1 - sw] + a;
+            o2[i + 1] = o2[i + 1 - sw] + b;
+        }
+    }
+    // Keeps noise on blank areas from being blown up to full size.
+    const double floor_sd = 0.1 * sqrt(s2[(size_t)sw * (h + 1) - 1] / ((double)w * h)) + 1e-9;
+    for (int j = 0; j < h; j++) {
+        const int y0 = j > r ? j - r : 0, y1 = j + r + 1 < h ? j + r + 1 : h;
+        const double *u1 = s1 + (size_t)y0 * sw, *d1 = s1 + (size_t)y1 * sw;
+        const double *u2 = s2 + (size_t)y0 * sw, *d2 = s2 + (size_t)y1 * sw;
+        for (int i = 0; i < w; i++) {
+            const int x0 = i > r ? i - r : 0, x1 = i + r + 1 < w ? i + r + 1 : w;
+            const double n = (double)(x1 - x0) * (y1 - y0), m = (d1[x1] - d1[x0] - u1[x1] + u1[x0]) / n;
+            const double v = (d2[x1] - d2[x0] - u2[x1] + u2[x0]) / n - m * m;
+            float *p = &img->px[(size_t)j * w + i];
+            *p = (float)((*p - mean - m) / (sqrt(v > 0 ? v : 0) + floor_sd));
+        }
+    }
+    free(s1);
+    free(s2);
     return true;
 }
 
@@ -715,15 +767,30 @@ static double gn_refine(cm_warp_t *w, const cm_img_t *T, const cm_img_t *I, int 
 // normalised cross-correlation.
 
 #define PS_SCALE_MIN 0.05     // webcam pixels per raw pixel
-#define PS_SCALE_MAX 0.32
+#define PS_SCALE_MAX 0.64
 #define PS_SCALE_STEP 1.12
 #define PS_TILT_DEG 6.0       // also tried this far either side of square
 #define PS_MIN_SIDE 9         // smallest patch side, pixels of the shrunk webcam image
 #define PS_CANDS 8            // best matches refined
-#define PS_MIN_NCC 0.5        // a refined patch match below this is not believed
+#define DETAIL_PX 15          // surroundings that detail is measured against, webcam pixels each way
+#define DETAIL_MIN 0.4        // least match of the detail for a map to be believed,
+#define WEIGHT_MIN 60         // and least match_weight of it: chance matches on real shelves reached 45
+#define DETAIL_GOOD 0.6       // with this over FM_SURE_AREA of the webcam image, stop looking
+
+// How much a match says. A handful of pixels matches something somewhere by chance, and repeating
+// things like bookshelves make that easy, so a match over a larger area counts for more. Neighbouring
+// pixels are alike, hence the side of the area and not its pixel count.
+static double match_weight(double ncc, double area)
+{
+    if (ncc <= 0 || area <= 0) {
+        return 0;
+    }
+    ncc = ncc > 0.999 ? 0.999 : ncc;
+    return -log(1 - ncc * ncc) * sqrt(area);
+}
 
 typedef struct {
-    double ncc;
+    double ncc, weight;       // weight: match_weight, what candidates are ranked by
     double rot, scale;        // radians; shrunk webcam pixels per raw pixel
     double x, y;              // patch centre on the shrunk webcam image
     int mirror;
@@ -742,10 +809,10 @@ static void ps_keep(ps_cand_t *best, const ps_cand_t *c)
     if (slot < 0) {
         slot = 0;
         for (int i = 1; i < PS_CANDS; i++) {
-            slot = best[i].ncc < best[slot].ncc ? i : slot;
+            slot = best[i].weight < best[slot].weight ? i : slot;
         }
     }
-    if (c->ncc > best[slot].ncc) {
+    if (c->weight > best[slot].weight) {
         best[slot] = *c;
     }
 }
@@ -753,7 +820,7 @@ static void ps_keep(ps_cand_t *best, const ps_cand_t *c)
 // Draws the picam image at the given size and orientation as a tw x th patch (its middle, so
 // that a tilted patch is still a full rectangle), zero mean, unit energy.
 static bool ps_draw(const cm_img_t *P, double raw_cx, double raw_cy, double rot, double scale, int mirror, int tw, int th,
-                    cm_img_t *t)
+                    int detail_r, cm_img_t *t)
 {
     t->w = tw;
     t->h = th;
@@ -770,7 +837,7 @@ static bool ps_draw(const cm_img_t *P, double raw_cx, double raw_cy, double rot,
             bilinear(P->px, P->w, P->h, x, y, &t->px[(size_t)j * tw + i]);
         }
     }
-    if (!blur121(t)) {
+    if (!blur121(t) || !local_norm(t, detail_r)) {
         return false;
     }
     const size_t n = (size_t)tw * th;
@@ -792,7 +859,7 @@ static bool ps_draw(const cm_img_t *P, double raw_cx, double raw_cy, double rot,
     return true;
 }
 
-// W must fit in FM_N. best[PS_CANDS] must start with ncc = -1. Returns -1 when out of memory.
+// W: the detail (local_norm) of the shrunk webcam image; it must fit in FM_N. best[PS_CANDS] must start with ncc = -1. Returns -1 when out of memory.
 static int patch_search(const cm_img_t *picam, const cm_img_t *W, double raw_w, double raw_h, const double *tilts,
                         int ntilts, ps_cand_t *best)
 {
@@ -857,7 +924,8 @@ static int patch_search(const cm_img_t *picam, const cm_img_t *W, double raw_w, 
                 memset(ti, 0, n2 * 4);
                 bool ok[2];
                 for (int m = 0; m < 2; m++) {   // plain and mirrored share one complex transform
-                    ok[m] = ps_draw(&ps, (raw_w - 1) / 2, (raw_h - 1) / 2, rot, scale, m, tw, th, &t);
+                    ok[m] = ps_draw(&ps, (raw_w - 1) / 2, (raw_h - 1) / 2, rot, scale, m, tw, th,
+                                    (int)lround(DETAIL_PX / W->scale), &t);
                     for (int j = 0; j < th && ok[m]; j++) {
                         memcpy((m ? ti : tr) + (size_t)j * FM_N, t.px + (size_t)j * tw, tw * 4);
                     }
@@ -898,6 +966,7 @@ static int patch_search(const cm_img_t *picam, const cm_img_t *W, double raw_w, 
                 for (int m = 0; m < 2; m++) {
                     c[m].rot = rot;
                     c[m].scale = scale;
+                    c[m].weight = match_weight(c[m].ncc, np);
                     if (c[m].ncc > 0) {
                         ps_keep(best, &c[m]);
                     }
@@ -924,6 +993,46 @@ static double warp_scale(const cm_warp_t *w)
     return sqrt(fabs(w->col[1] * w->row[2] - w->col[2] * w->row[1])) / w->norm;
 }
 
+#define WARP_MAX_STRETCH 1.35   // one direction against the other, anywhere on the picture
+#define WARP_MAX_ZOOM 1.6       // largest against smallest scale on the picture
+
+// Two cameras next to each other see the same scene in nearly the same shape. A map that squashes,
+// folds or fans out the picture fits something else.
+static bool warp_plausible(const cm_warp_t *w, double raw_w, double raw_h)
+{
+    const int nb = w->degree >= 2 ? 6 : 3;
+    double smin = 1e30, smax = 0, sign = 0;
+    for (int k = 0; k < 9; k++) {
+        const double x = (k % 3) * raw_w / 2, y = (k / 3) * raw_h / 2;
+        const double xn = (x - w->cx) / w->norm, yn = (y - w->cy) / w->norm;
+        const double dx[CM_BASIS] = {0, 1, 0, 2 * xn, yn, 0}, dy[CM_BASIS] = {0, 0, 1, 0, xn, 2 * yn};
+        double a = 0, b = 0, c = 0, d = 0;
+        for (int i = 0; i < nb; i++) {
+            a += w->col[i] * dx[i];
+            b += w->col[i] * dy[i];
+            c += w->row[i] * dx[i];
+            d += w->row[i] * dy[i];
+        }
+        // Singular values p + q and |p - q| of the slopes [a b; c d].
+        const double p = hypot(a + d, c - b) / 2, q = hypot(a - d, c + b) / 2, det = a * d - b * c;
+        const double lo = fabs(p - q), hi = p + q;
+        if (lo <= 0 || hi > WARP_MAX_STRETCH * lo || det * sign < 0) {
+            return false;
+        }
+        sign = det;
+        smin = fmin(smin, sqrt(lo * hi));
+        smax = fmax(smax, sqrt(lo * hi));
+    }
+    return smax < WARP_MAX_ZOOM * smin;
+}
+
+// Webcam pixels the matched part of the picture covers.
+static double matched_area(const cm_warp_t *w, double raw_w, double raw_h, double overlap)
+{
+    const double s = warp_scale(w);
+    return overlap * raw_w * raw_h * s * s;
+}
+
 // Picam pixels to average so that one is about as big as a webcam image pixel under the map;
 // at least kmin.
 static int match_down(const cm_img_t *picam, const cm_warp_t *w, double webcam_px, int kmin)
@@ -934,17 +1043,50 @@ static int match_down(const cm_img_t *picam, const cm_warp_t *w, double webcam_p
     return k < kmin ? kmin : k;
 }
 
-// Finds *w with the patch search. ws: the shrunk webcam image. Returns the match, -1 if none.
-static double patch_start(const cm_img_t *picam, const cm_img_t *ws, double raw_w, double raw_h, cm_warp_t *w)
+// Refines an affine map (degree 1), or a quadratic one from there, on the detail of the two images.
+// T, I: the images; Td, Id: their detail. Brightness reaches further than detail when the start is
+// rough but can lead astray, so an affine map is tried with and without it first. Returns the match
+// of the detail.
+static double refine_detail(cm_warp_t *w, const cm_img_t *T, const cm_img_t *I, const cm_img_t *Td, const cm_img_t *Id,
+                            int degree, int step, double *overlap)
+{
+    if (degree >= 2) {
+        return gn_refine(w, Td, Id, 2, 20, step, overlap);
+    }
+    cm_warp_t b = *w;
+    double ov;
+    gn_refine(&b, T, I, 1, 25, step, &ov);
+    const double nb = gn_refine(&b, Td, Id, 1, 25, step, &ov), na = gn_refine(w, Td, Id, 1, 25, step, overlap);
+    if (nb > na) {
+        *w = b;
+        *overlap = ov;
+        return nb;
+    }
+    return na;
+}
+
+// The picam image at about the webcam image's resolution under the map, and its detail.
+static bool matched_images(const cm_img_t *picam, const cm_warp_t *w, double webcam_px, int kmin, cm_img_t *p, cm_img_t *pd)
+{
+    if (!box_down(picam, match_down(picam, w, webcam_px, kmin), p) || !blur121(p) || !img_copy(p, pd)) {
+        return false;
+    }
+    int r = (int)lround(DETAIL_PX / (warp_scale(w) * p->scale));
+    return local_norm(pd, r < 2 ? 2 : r);
+}
+
+// Finds *w with the patch search. ws: the shrunk webcam image, wd: its detail. Returns the match of
+// the detail, -1 if none.
+static double patch_start(const cm_img_t *picam, const cm_img_t *ws, const cm_img_t *wd, double raw_w, double raw_h, cm_warp_t *w)
 {
     static const double square[] = {0}, tilted[] = {-PS_TILT_DEG, PS_TILT_DEG};
     ps_cand_t cand[PS_CANDS];
     for (int i = 0; i < PS_CANDS; i++) {
         cand[i] = (ps_cand_t){.ncc = -1};
     }
-    double best = -1;
-    for (int pass = 0; pass < 2 && best < 0.75; pass++) {
-        if (patch_search(picam, ws, raw_w, raw_h, pass ? tilted : square, pass ? 2 : 1, cand) != 0) {
+    double best = -1, best_weight = 0, best_area = 0;
+    for (int pass = 0; pass < 2 && (best < DETAIL_GOOD || best_area < FM_SURE_AREA * ws->w * ws->h * ws->scale * ws->scale); pass++) {
+        if (patch_search(picam, wd, raw_w, raw_h, pass ? tilted : square, pass ? 2 : 1, cand) != 0) {
             return -1;
         }
         for (int i = 0; i < PS_CANDS; i++) {
@@ -959,15 +1101,20 @@ static double patch_start(const cm_img_t *picam, const cm_img_t *ws, double raw_
             t.row[1] = cand[i].mirror ? -s : s;
             t.col[2] = -s;
             t.row[2] = c;
-            cm_img_t p = {0};
-            double ov;
-            if (!box_down(picam, match_down(picam, &t, ws->scale, 1), &p) || !blur121(&p)) {
-                cm_img_free(&p);
+            cm_img_t p = {0}, pd = {0};
+            double ov = 0, ncc = -2;
+            if (matched_images(picam, &t, ws->scale, 1, &p, &pd)) {
+                ncc = refine_detail(&t, &p, ws, &pd, wd, 1, 1, &ov);
+            }
+            cm_img_free(&p);
+            cm_img_free(&pd);
+            if (ncc < -1) {
                 return -1;
             }
-            double ncc = gn_refine(&t, &p, ws, 1, 25, 1, &ov);
-            cm_img_free(&p);
-            if (ncc > best && ov > 0.5) {
+            const double area = matched_area(&t, raw_w, raw_h, ov), weight = match_weight(ncc, area);
+            if (weight > best_weight && ov > 0.5 && warp_plausible(&t, raw_w, raw_h)) {
+                best_weight = weight;
+                best_area = area;
                 best = ncc;
                 *w = t;
             }
@@ -977,39 +1124,82 @@ static double patch_start(const cm_img_t *picam, const cm_img_t *ws, double raw_
     return best;
 }
 
-// Last stage of a registration: affine, then quadratic, on finer images. Fills in out.
-static bool refine_fine(const cm_img_t *picam, const cm_img_t *webcam, int kp, int kw, cm_reg_result_t *out)
+// Last stage of a registration: affine, then quadratic, on finer images. ws, wd: the shrunk webcam
+// image and its detail. Fills in out; detail is 0 if the map cannot be one between two cameras.
+static bool refine_fine(const cm_img_t *picam, const cm_img_t *webcam, const cm_img_t *ws, const cm_img_t *wd,
+                        double raw_w, double raw_h, int kp, int kw, cm_reg_result_t *out)
 {
     cm_warp_t *w = &out->warp;
-    cm_img_t pm = {0}, wm = {0};
+    cm_img_t pm = {0}, pd = {0}, wm = {0}, wmd = {0}, qs = {0}, qd = {0};
     kw = kw / 2 > 0 ? kw / 2 : 1;
-    kp = match_down(picam, w, webcam->scale * kw, kp / 2 > 0 ? kp / 2 : 1);
-    bool ok = box_down(picam, kp, &pm) && box_down(webcam, kw, &wm) && blur121(&pm) && blur121(&wm);
+    bool ok = box_down(webcam, kw, &wm) && blur121(&wm) && img_copy(&wm, &wmd) &&
+              local_norm(&wmd, (int)lround(DETAIL_PX / wm.scale)) &&
+              matched_images(picam, w, webcam->scale * kw, kp / 2 > 0 ? kp / 2 : 1, &pm, &pd);
     if (ok) {
         int step = (pm.w * pm.h > 60000) ? 2 : 1;
         double ov = 0;
-        gn_refine(w, &pm, &wm, 1, 20, step, &ov);
-        out->ncc = gn_refine(w, &pm, &wm, 2, 20, step, &ov);
+        const double d1 = refine_detail(w, &pm, &wm, &pd, &wmd, 1, step, &ov);
+        bool plausible = warp_plausible(w, raw_w, raw_h);
+        cm_warp_t kept = *w;
+        // A quadratic always fits a little better, by bending to things at other distances, and then
+        // goes astray outside the matched part. So it has to explain half of what was left over.
+        const double d2 = refine_detail(w, &pm, &wm, &pd, &wmd, 2, step, &ov);
+        if (warp_plausible(w, raw_w, raw_h) && (!plausible || 1 - d2 * d2 < 0.5 * (1 - d1 * d1))) {
+            plausible = true;
+            kept = *w;
+        }
+        *w = kept;
+        // Where the plain pictures agree this closely, they place the map more exactly than the detail.
+        if (gn_refine(w, &pm, &wm, w->degree, 0, step, &ov) >= FM_SURE_NCC) {
+            gn_refine(w, &pm, &wm, 2, 20, step, &ov);
+            if (warp_plausible(w, raw_w, raw_h)) {
+                plausible = true;
+            } else {
+                *w = kept;
+            }
+        }
+        // How well it matches: the plain pictures, and the detail at the coarser size of the search.
+        out->ncc = gn_refine(w, &pm, &wm, w->degree, 0, step, &ov);
         out->overlap = ov;
+        ok = matched_images(picam, w, ws->scale, 1, &qs, &qd);
+        out->detail = ok && plausible ? gn_refine(w, &qd, wd, w->degree, 0, 1, &ov) : 0;
         double j00 = w->col[1] / w->norm, j01 = w->col[2] / w->norm, j10 = w->row[1] / w->norm, j11 = w->row[2] / w->norm;
         out->mirrored = j00 * j11 - j01 * j10 < 0;
         out->scale = warp_scale(w);
         out->rotation_deg = (out->mirrored ? atan2(-j10, -j00) : atan2(j10, j00)) * 180 / M_PI;
-    } else {
+    }
+    if (!ok) {
         set_err(out->error, sizeof(out->error), "out of memory");
     }
     cm_img_free(&pm);
+    cm_img_free(&pd);
     cm_img_free(&wm);
+    cm_img_free(&wmd);
+    cm_img_free(&qs);
+    cm_img_free(&qd);
     return ok;
+}
+
+// False, with the reason in out->error, if the match could be chance.
+static bool believable(cm_reg_result_t *out, double raw_w, double raw_h)
+{
+    if (out->ncc >= 0.3 && out->detail >= DETAIL_MIN &&
+        match_weight(out->detail, matched_area(&out->warp, raw_w, raw_h, out->overlap)) >= WEIGHT_MIN) {
+        return true;
+    }
+    snprintf(out->error, sizeof(out->error), "no sure match of the two snapshots (%.2f, detail %.2f); use a well lit, detailed scene",
+             out->ncc, out->detail);
+    return false;
 }
 
 static int register_search(const cm_img_t *picam, const cm_img_t *webcam, double raw_w, double raw_h, cm_reg_result_t *out)
 {
-    cm_img_t ps = {0}, ws = {0};
+    cm_img_t ps = {0}, ws = {0}, wd = {0};
     int rc = -1;
     int kp = (int)ceil(fmax(picam->w, picam->h) / (double)FM_N);
     int kw = (int)ceil(fmax(webcam->w, webcam->h) / (double)FM_N);
-    if (!box_down(picam, kp, &ps) || !box_down(webcam, kw, &ws) || !blur121(&ps) || !blur121(&ws)) {
+    if (!box_down(picam, kp, &ps) || !box_down(webcam, kw, &ws) || !blur121(&ps) || !blur121(&ws) ||
+        !img_copy(&ws, &wd) || !local_norm(&wd, (int)lround(DETAIL_PX / ws.scale))) {
         set_err(out->error, sizeof(out->error), "out of memory");
         goto done;
     }
@@ -1034,16 +1224,21 @@ static int register_search(const cm_img_t *picam, const cm_img_t *webcam, double
             dst[2] = k * A.m[r][1] * w->norm;
         }
         gn_refine(w, &ps, &ws, 1, 30, 1, &ov);
-        if (!refine_fine(picam, webcam, kp, kw, out)) {
+        if (!refine_fine(picam, webcam, &ws, &wd, raw_w, raw_h, kp, kw, out)) {
             goto done;
         }
     }
-    if (out->ncc < PS_MIN_NCC) {
+    // Unless that match is beyond doubt, look for a better one: a small false match can come close
+    // to the score of the right one.
+    const double area = matched_area(&out->warp, raw_w, raw_h, out->overlap);
+    if (out->ncc < FM_SURE_NCC || out->detail < DETAIL_MIN || area < FM_SURE_AREA * webcam->w * webcam->h) {
         cm_reg_result_t *alt = calloc(1, sizeof(*alt));
-        if (alt && patch_start(picam, &ws, raw_w, raw_h, &alt->warp) > 0.3 && refine_fine(picam, webcam, kp, kw, alt) &&
-            alt->ncc >= PS_MIN_NCC) {
+        if (alt && patch_start(picam, &ws, &wd, raw_w, raw_h, &alt->warp) > 0 &&
+            refine_fine(picam, webcam, &ws, &wd, raw_w, raw_h, kp, kw, alt) &&
+            match_weight(alt->detail, matched_area(&alt->warp, raw_w, raw_h, alt->overlap)) > match_weight(out->detail, area)) {
             out->warp = alt->warp;
             out->ncc = alt->ncc;
+            out->detail = alt->detail;
             out->overlap = alt->overlap;
             out->scale = alt->scale;
             out->rotation_deg = alt->rotation_deg;
@@ -1051,30 +1246,34 @@ static int register_search(const cm_img_t *picam, const cm_img_t *webcam, double
         }
         free(alt);
     }
-    if (out->ncc < 0.3) {
-        snprintf(out->error, sizeof(out->error),
-                 "the two snapshots do not match (best %.2f); use a well lit, detailed scene", fmax(ncc0, out->ncc));
+    if (!believable(out, raw_w, raw_h)) {
         goto done;
     }
     rc = 0;
 done:
     cm_img_free(&ps);
     cm_img_free(&ws);
+    cm_img_free(&wd);
     return rc;
 }
 
-static int register_near(const cm_img_t *picam, const cm_img_t *webcam, cm_reg_result_t *out)
+static int register_near(const cm_img_t *picam, const cm_img_t *webcam, double raw_w, double raw_h, cm_reg_result_t *out)
 {
     int kp = (int)ceil(fmax(picam->w, picam->h) / (double)FM_N);
     int kw = (int)ceil(fmax(webcam->w, webcam->h) / (double)FM_N);
-    if (!refine_fine(picam, webcam, kp, kw, out)) {
+    cm_img_t ws = {0}, wd = {0};
+    bool ok = box_down(webcam, kw, &ws) && blur121(&ws) && img_copy(&ws, &wd) &&
+              local_norm(&wd, (int)lround(DETAIL_PX / ws.scale));
+    if (!ok) {
+        set_err(out->error, sizeof(out->error), "out of memory");
+    }
+    ok = ok && refine_fine(picam, webcam, &ws, &wd, raw_w, raw_h, kp, kw, out);
+    cm_img_free(&ws);
+    cm_img_free(&wd);
+    if (!ok) {
         return -1;
     }
-    if (out->ncc < 0.3) {
-        snprintf(out->error, sizeof(out->error), "the two snapshots do not match (match %.2f)", out->ncc);
-        return -1;
-    }
-    return 0;
+    return believable(out, raw_w, raw_h) ? 0 : -1;
 }
 
 // ---- Lit part of the frame ----
@@ -1204,7 +1403,7 @@ static int register_part(const cm_img_t *picam, const cm_img_t *webcam, const cm
         out->warp = *start;
         out->warp.cx -= out->x0;
         out->warp.cy -= out->y0;
-        rc = register_near(&cut, webcam, out);
+        rc = register_near(&cut, webcam, cut.w * picam->scale, cut.h * picam->scale, out);
     } else {
         rc = register_search(&cut, webcam, cut.w * picam->scale, cut.h * picam->scale, out);
     }
@@ -1228,9 +1427,13 @@ static int register_lit(const cm_img_t *picam, const cm_img_t *webcam, const cm_
         return 0;
     }
     cm_reg_result_t *more = calloc(1, sizeof(*more));
-    if (more && register_part(picam, webcam, start, 0.1f, more) == 0 && (rc != 0 || more->ncc > out->ncc)) {
-        *out = *more;
-        rc = 0;
+    if (more) {
+        const int rc2 = register_part(picam, webcam, start, 0.1f, more);
+        // Should both fail, report on the one that had more to go on.
+        if (rc2 == 0 ? rc != 0 || more->detail > out->detail : rc != 0 && more->lit > out->lit) {
+            *out = *more;
+            rc = rc2;
+        }
     }
     free(more);
     return rc;
@@ -1335,8 +1538,13 @@ int cm_arm_line(const cm_reg_result_t *reg, double raw_w, double raw_h, double w
 {
     memset(out, 0, sizeof(*out));
     const double cx = (raw_w - 1) / 2, cy = (raw_h - 1) / 2;
-    const double t = reg->rotation_deg * M_PI / 180, ct = cos(t), st = sin(t);
-    double col, row;
+    double col, row, col2, row2;
+    // The camera's tilt, from where the map sends an upright line in the matched part. Not from a level
+    // one: seen from the side, those lean by themselves, while upright ones stay upright.
+    const double mx = (reg->x0 + reg->x1) / 2, my = (reg->y0 + reg->y1) / 2;
+    cm_warp_apply(&reg->warp, mx, my - 50, &col, &row);
+    cm_warp_apply(&reg->warp, mx, my + 50, &col2, &row2);
+    const double t = atan2(col - col2, row2 - row), ct = cos(t), st = sin(t);
     cm_warp_apply(&reg->warp, cx, cy, &col, &row);
     double best = fabs(col - webcam_w / 2);   // no arm angle: the slit is at the frame centre
     out->cy = cy;

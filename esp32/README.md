@@ -584,7 +584,7 @@ into `hsi/calibration.json` (created if the card has none) and are used by every
    The blue outline is the camera's whole frame as it was in the snapshot, with the grating out,
    so with the angled arm the slit is beside it or near its edge, not in its middle. Where the
    lenses lit only part of the frame, the rest of the outline is carried on from that part. Where the
-   frame reaches past the webcam picture, the outline follows the picture's edge.
+   frame reaches past the webcam picture, the page leaves dark room beside the picture to show it whole.
 
    *Check:* the green line should stand upright near the middle of the viewfinder. With slit and
    grating back in, put a small lamp in the scene and turn the scanner until the lamp is on the

@@ -25,9 +25,17 @@ typedef struct {
     char time[24];
 } cal_orientation_t;
 
+// Optics: lenses and grating. The ones fitted now are set on the web page. Every section records the
+// ones it was measured with ("optics" in calibration.json; sections without it are from the menuconfig
+// ones). The file always keeps what was measured; a section from other optics is converted to the
+// present ones as it is loaded (adjusted = true below), so going back to the old ones gives back the
+// measured calibration.
+
 // Registration snapshot (slit and grating out): picam raw pixel -> webcam pixel.
 typedef struct {
     bool valid;
+    cm_optics_t optics;               // measured with these
+    bool adjusted;                    // converted from them to the present ones
     cm_warp_t warp;
     uint16_t webcam_w, webcam_h;      // webcam frame size it was made with
     float ncc, overlap, scale, rotation_deg;
@@ -41,6 +49,8 @@ typedef struct {
 // Where the slit falls on the picam frame when the grating is out.
 typedef struct {
     bool measured;                    // true after a slit shot, false = default or set by hand
+    cm_optics_t optics;
+    bool adjusted;
     double x, dxdy, cy;               // raw column at raw row cy, and raw columns per raw row
     float contrast;
     char time[24];
@@ -49,6 +59,8 @@ typedef struct {
 // Smile shot (broadband source through slit and grating): spectral shift of each raw row.
 typedef struct {
     bool valid;
+    cm_optics_t optics;
+    bool adjusted;
     cm_smile_t fit;
     uint16_t x0, x1, y0, y1;          // strip it was measured on
     uint32_t exposure_us;
@@ -59,6 +71,8 @@ typedef struct {
 // column, for rows with the smile taken out (the smile's reference rows).
 typedef struct {
     bool valid;
+    cm_optics_t optics;
+    bool adjusted;
     cm_wl_t fit;
     bool smile_applied;               // the smile was taken out before the lines were measured
     uint16_t x0, x1, y0, y1;          // strip it was measured on
@@ -73,7 +87,9 @@ typedef struct {
     char sensor[8];              // sensor the raw coordinates below are for ("imx477", "ov9281")
     uint16_t raw_w, raw_h;       // its frame size, as turned by the orientation
     cal_orientation_t orientation;
-    bool window_mapped;          // window moved over from another sensor's or orientation's frame
+    cm_optics_t optics;          // fitted now
+    char optics_time[24];        // when they were set, empty: the menuconfig ones
+    bool window_mapped;          // window moved over from another sensor, orientation or camera lens
     char ignored[64];            // sections taken with another sensor or orientation, e.g. "smile wavelength"
     char source[64];             // pickle the JSON was converted from
     uint16_t win_x0, win_y0, win_x1, win_y1;   // raw window (even numbers)
@@ -101,6 +117,17 @@ esp_err_t calibration_save_registration(const cal_registration_t *reg);
 // Sets the camera's orientation (it must accept it) and works out the rest of the calibration
 // again for it: sections taken in another orientation are ignored but stay in the file.
 esp_err_t calibration_save_orientation(const cal_orientation_t *o);
+// Sets the lenses and the grating. relabel = false: a part was changed, so what was measured is
+// converted to the new optics. relabel = true: the parts are the same and the old numbers were wrong,
+// so what was taken for them is kept as measured and only labelled with the new ones (the slit line
+// for the angled arm, which was worked out from the camera lens and the arm angle, is worked out again).
+// ESP_ERR_INVALID_ARG if a number is outside these limits (tilt and arm angle also added together).
+#define CAL_LENS_MIN_MM 1
+#define CAL_LENS_MAX_MM 200
+#define CAL_GRATING_MIN_LINES 50
+#define CAL_GRATING_MAX_LINES 2400
+#define CAL_ANGLE_MAX_DEG 80
+esp_err_t calibration_save_optics(const cm_optics_t *optics, bool relabel);
 esp_err_t calibration_save_slit(const cal_slit_t *slit);
 esp_err_t calibration_save_smile(const cal_smile_t *smile);
 esp_err_t calibration_save_wavelength(const cal_wavelength_t *wl);
@@ -122,5 +149,14 @@ bool calibration_webcam_point(double y, double *col, double *row);
 // it: 4 * per_edge points (see cm_warp_outline). False if there is no registration.
 bool calibration_field_outline(int per_edge, double (*pts)[2]);
 // Best guess of the wavelength map before a wavelength scan, as nm at column x0 plus nm_per_px
-// per column: the last wavelength fit, else the Pi's list, else the Pi's numbers.
+// per column: the last wavelength fit, else worked out from the grating and the camera lens
+// (printed spectrograph, with its angled arm), else the Pi's list, else the Pi's numbers.
 void calibration_wavelength_prior(double *x0, double *nm0, double *nm_per_px);
+
+// What the present optics should give, worked out from the design (for the web page).
+typedef struct {
+    double nm_per_px;            // at the middle of the frame
+    double nm_mid, nm_lo, nm_hi;         // spectrum that fits across the frame
+    double field_deg;            // field of view along the slit, if the slit fills the frame's height
+} cal_expected_t;
+void calibration_expected(cal_expected_t *e);

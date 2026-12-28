@@ -9,8 +9,9 @@
   fieldset { margin-bottom: 16px; }
   label { display: inline-block; min-width: 110px; }
   input, select { margin: 4px 0; }
-  #status, #result, #motor, #scan, #calStatus { white-space: pre-wrap; font-family: monospace; background: #f3f3f3; padding: 8px; }
+  #status, #result, #motor, #scan, #calStatus, #opticsInfo { white-space: pre-wrap; font-family: monospace; background: #f3f3f3; padding: 8px; }
   td { padding: 2px 8px; }
+  #opticsInputs input { width: 6em; }
   /* Numbers the calibration steps that are shown. */
   #calSteps { counter-reset: step; }
   .calStep { counter-increment: step; }
@@ -87,6 +88,20 @@
 
 <fieldset id="calSteps">
   <legend>Calibration</legend>
+  <p style="margin-top:0"><b>Lenses and grating</b> the calibration is using. Change them here whenever a part is
+  swapped: what was calibrated with the old parts is converted to the new ones.</p>
+  <div id="opticsInputs">
+  <label for="optObj">Objective</label> <input id="optObj" data-key="objective_mm" data-param="objective" type="number" step="any" min="1" max="200" required> mm<br>
+  <label for="optColl">Collimator</label> <input id="optColl" data-key="collimator_mm" data-param="collimator" type="number" step="any" min="1" max="200" required> mm<br>
+  <label for="optCam">Camera lens</label> <input id="optCam" data-key="camera_mm" data-param="camera" type="number" step="any" min="1" max="200" required> mm<br>
+  <label for="optLines">Grating</label> <input id="optLines" data-key="grating_lines_per_mm" data-param="lines" type="number" step="any" min="50" max="2400" required> lines/mm<br>
+  <label for="optTilt">Grating tilt</label> <input id="optTilt" data-key="grating_tilt_deg" data-param="tilt" type="number" step="any" min="0" max="80" required> °<br>
+  <label for="optArm">Arm angle</label> <input id="optArm" data-key="arm_angle_deg" data-param="arm" type="number" step="any" min="0" max="80" required> °
+  <small>(telescope to camera; 0 = straight)</small><br>
+  </div>
+  <label><input id="opticsRelabel" type="checkbox" required> No part was swapped, only the numbers were wrong</label><br>
+  <button id="opticsSet" disabled>Use these</button> <span id="opticsUnsaved" style="color:#b00020"></span>
+  <div id="opticsInfo" style="margin:4px 0 12px">loading…</div>
   <p class="calStep"><b>Registration.</b> Take the slit and the grating out. Point the scanner at a flat, well lit,
   detailed scene (a poster or a newspaper works) at your usual scanning distance. Both cameras take
   a snapshot. The scanner finds which way up the hyperspectral camera is mounted, turns its picture to
@@ -277,7 +292,38 @@ function drawRegistration() {
   const mid = s[s.length >> 1];
   put($('slitLabel'), mid[0] + 8, mid[1]);
 }
+const opticsText = (o) => `${o.objective_mm} / ${o.collimator_mm} / ${o.camera_mm} mm, ` +
+  `${o.grating_lines_per_mm} lines/mm at ${o.grating_tilt_deg}°, arm ${o.arm_angle_deg}°`;
+const opticsInputs = [...document.querySelectorAll('#opticsInputs input')];
+// Says so while what is typed is not what the calibration uses.
+function opticsEdited() {
+  const changed = opticsInputs.some(i => i.value === '' || +i.value !== cal.optics[i.dataset.key]);
+  document.getElementById('opticsUnsaved').textContent = changed ? 'not in use yet' : '';
+}
+let opticsShown = null;   // the values last put in the boxes
+function showOptics() {
+  const o = cal.optics, e = cal.expected;
+  // Fill the boxes when the values in use change, and leave what is being typed alone otherwise.
+  if (opticsShown !== opticsText(o)) {
+    for (const i of opticsInputs) i.value = o[i.dataset.key];
+    opticsShown = opticsText(o);
+  }
+  opticsEdited();
+  document.getElementById('opticsSet').disabled = false;
+  const from = (name, s) => `\n${name}: ` + (!s ? 'not taken yet'
+    : s.adjusted ? `measured with ${opticsText(s.optics)}; converted to the parts in use, so an estimate. Take this shot again`
+    : 'measured with these');
+  document.getElementById('opticsInfo').textContent =
+    `In use: objective ${o.objective_mm} mm, collimator ${o.collimator_mm} mm, camera lens ${o.camera_mm} mm, ` +
+    `grating ${o.grating_lines_per_mm} lines/mm tilted ${o.grating_tilt_deg}°, arm ${o.arm_angle_deg}°` +
+    (cal.optics_time ? ` (set ${cal.optics_time})` : ' (built-in values, not set here yet)') +
+    from('Registration', cal.registration) + (cal.slit.measured ? from('Slit', cal.slit) : '') +
+    from('Smile', cal.smile) + from('Wavelength', cal.wavelength) +
+    (o.arm_angle_deg > 0 ? `\nExpected with these: ${e.middle_nm} nm in the middle, ${e.nm_per_px.toFixed(2)} nm per column, ` +
+      `${e.frame_nm[0]}-${e.frame_nm[1]} nm across the frame; field along the slit at most ${e.field_deg.toFixed(0)}°` : '');
+}
 function showCal() {
+  showOptics();
   drawRegistration();
   // With an angled telescope arm the camera cannot see the slit while the grating is out, and the
   // registration works out where it falls. So the slit step is only there for a straight arm.
@@ -291,7 +337,7 @@ function showCal() {
   if (document.activeElement !== document.getElementById('slitX'))
     document.getElementById('slitX').value = cal.slit.x.toFixed(1);
   const win = `${cal.sensor} window ${cal.window.ul.join(',')}-${cal.window.lr.join(',')}` +
-    (cal.window.mapped ? ' (moved over from another sensor or camera orientation; set it again)' : '') +
+    (cal.window.mapped ? ' (moved over from another sensor, camera orientation or camera lens; set it again)' : '') +
     (cal.ignored ? `; taken with another sensor or camera orientation, so ignored: ${cal.ignored}` : '');
   const o = cal.orientation;
   const orient = `; camera picture turned ${o.turned_deg}° clockwise${o.mirrored ? ' after mirroring' : ''}` +
@@ -551,11 +597,20 @@ async function calStart(step) {
 async function calPost(url) {
   const r = await fetch(url, {method: 'POST'});
   const j = await r.json();
-  if (!r.ok) { alert(j.error); return; }
+  if (!r.ok) { alert(j.error); return false; }
   cal = j;
   showCal();
   placeOverlay();
+  return true;
 }
+for (const i of opticsInputs) i.oninput = opticsEdited;
+document.getElementById('opticsSet').onclick = async () => {
+  if (!opticsInputs.every(i => i.reportValidity())) return;
+  const box = document.getElementById('opticsRelabel');
+  const q = new URLSearchParams({relabel: box.checked ? 1 : 0});
+  for (const i of opticsInputs) q.set(i.dataset.param, i.value);
+  if (await calPost('/api/calibration/optics?' + q)) box.checked = false;
+};
 document.getElementById('calReg').onclick = () => calStart('registration');
 document.getElementById('calSlit').onclick = () => calStart('slit');
 document.getElementById('calSmile').onclick = () => calStart('smile');

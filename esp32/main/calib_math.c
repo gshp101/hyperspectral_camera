@@ -1533,67 +1533,173 @@ void cm_warp_reorient(const cm_warp_t *w, double raw_w, double raw_h, cm_orient_
 
 // ---- Angled telescope arm ----
 
+// The camera's tilt on the webcam image, from where the map sends an upright line in the matched part
+// (x0,y0,x1,y1). Not from a level one: seen from the side, those lean by themselves, while upright
+// ones stay upright.
+static double warp_tilt(const cm_warp_t *w, const double m[4])
+{
+    const double mx = (m[0] + m[2]) / 2, my = (m[1] + m[3]) / 2;
+    double col, row, col2, row2;
+    cm_warp_apply(w, mx, my - 50, &col, &row);
+    cm_warp_apply(w, mx, my + 50, &col2, &row2);
+    return atan2(col - col2, row2 - row);
+}
+
+// Where the camera looks through raw pixel offset (dx, dy) from its middle, as slopes from the
+// telescope's axis: small tilt taken out, then turned by the arm angle (ca, sa: its cosine and
+// sine, signed by side). False if that is too far to the side.
+static bool arm_slope(double dx, double dy, double ct, double st, double ca, double sa, double lens_px, double *p, double *q)
+{
+    const double u = (ct * dx - st * dy) / lens_px, v = (st * dx + ct * dy) / lens_px, z = ca + u * sa;
+    if (z < 0.2) {
+        return false;
+    }
+    *p = (u * ca - sa) / z;
+    *q = v / z;
+    return true;
+}
+
+// The camera's picture, seen from along the telescope, is an affine copy of the webcam's (both look
+// the same way). Fits that over the matched part: webcam col = bc[0] + bc[1] p + bc[2] q for slopes
+// p, q, and row likewise with br. The slit is at p = 0.
+static bool arm_affine(const cm_warp_t *w, const double m[4], double raw_w, double raw_h, double webcam_w, double webcam_h,
+                       double ct, double st, double ca, double sa, double lens_px, double bc[3], double br[3])
+{
+    const double cx = (raw_w - 1) / 2, cy = (raw_h - 1) / 2;
+    double H[9] = {0}, H2[9];
+    int n = 0;
+    memset(bc, 0, 3 * sizeof(double));
+    memset(br, 0, 3 * sizeof(double));
+    for (int j = 0; j <= 16; j++) {
+        for (int i = 0; i <= 16; i++) {
+            double x = m[0] + i / 16.0 * (m[2] - 1 - m[0]), y = m[1] + j / 16.0 * (m[3] - 1 - m[1]);
+            double col, row, p[3] = {1};
+            cm_warp_apply(w, x, y, &col, &row);
+            if (col < 0 || row < 0 || col > webcam_w - 1 || row > webcam_h - 1 ||
+                !arm_slope(x - cx, y - cy, ct, st, ca, sa, lens_px, &p[1], &p[2])) {
+                continue;
+            }
+            for (int k = 0; k < 3; k++) {
+                for (int l = 0; l < 3; l++) {
+                    H[3 * k + l] += p[k] * p[l];
+                }
+                bc[k] += p[k] * col;
+                br[k] += p[k] * row;
+            }
+            n++;
+        }
+    }
+    memcpy(H2, H, sizeof(H));
+    return n >= 30 && solve(H, bc, 3) && solve(H2, br, 3);
+}
+
+// Grating in: the slit's centre wavelength is on the camera axis, and raw row y sees the slit at
+// height (y - cy) / cos(tilt).
+static void arm_line_from_affine(const double bc[3], const double br[3], double ct, double lens_px, cm_arm_line_t *out)
+{
+    out->col[0] = bc[0];
+    out->row[0] = br[0];
+    out->col[1] = bc[2] / (ct * lens_px);
+    out->row[1] = br[2] / (ct * lens_px);
+}
+
 int cm_arm_line(const cm_reg_result_t *reg, double raw_w, double raw_h, double webcam_w, double webcam_h, double arm_deg,
                 double lens_px, cm_arm_line_t *out)
 {
     memset(out, 0, sizeof(*out));
-    const double cx = (raw_w - 1) / 2, cy = (raw_h - 1) / 2;
-    double col, row, col2, row2;
-    // The camera's tilt, from where the map sends an upright line in the matched part. Not from a level
-    // one: seen from the side, those lean by themselves, while upright ones stay upright.
-    const double mx = (reg->x0 + reg->x1) / 2, my = (reg->y0 + reg->y1) / 2;
-    cm_warp_apply(&reg->warp, mx, my - 50, &col, &row);
-    cm_warp_apply(&reg->warp, mx, my + 50, &col2, &row2);
-    const double t = atan2(col - col2, row2 - row), ct = cos(t), st = sin(t);
+    const double cx = (raw_w - 1) / 2, cy = (raw_h - 1) / 2, m[4] = {reg->x0, reg->y0, reg->x1, reg->y1};
+    const double t = warp_tilt(&reg->warp, m), ct = cos(t), st = sin(t);
+    double col, row;
     cm_warp_apply(&reg->warp, cx, cy, &col, &row);
     double best = fabs(col - webcam_w / 2);   // no arm angle: the slit is at the frame centre
     out->cy = cy;
     for (int side = -1; side <= 1 && arm_deg > 0; side += 2) {
-        const double a = arm_deg * M_PI / 180, ca = cos(a), sa = side * sin(a);
-        // The camera's picture, seen from along the telescope, is an affine copy of the webcam's
-        // (both look the same way). Fit that over the matched part; the slit is at its origin.
-        double H[9] = {0}, bc[3] = {0}, br[3] = {0}, H2[9];
-        int n = 0;
-        for (int j = 0; j <= 16; j++) {
-            for (int i = 0; i <= 16; i++) {
-                double x = reg->x0 + i / 16.0 * (reg->x1 - 1 - reg->x0), y = reg->y0 + j / 16.0 * (reg->y1 - 1 - reg->y0);
-                cm_warp_apply(&reg->warp, x, y, &col, &row);
-                if (col < 0 || row < 0 || col > webcam_w - 1 || row > webcam_h - 1) {
-                    continue;
-                }
-                // Upright camera direction (small tilt taken out), turned by the arm angle.
-                double u = (ct * (x - cx) - st * (y - cy)) / lens_px, v = (st * (x - cx) + ct * (y - cy)) / lens_px;
-                double z = ca + u * sa;
-                if (z < 0.2) {
-                    continue;
-                }
-                const double p[3] = {1, (u * ca - sa) / z, v / z};
-                for (int k = 0; k < 3; k++) {
-                    for (int l = 0; l < 3; l++) {
-                        H[3 * k + l] += p[k] * p[l];
-                    }
-                    bc[k] += p[k] * col;
-                    br[k] += p[k] * row;
-                }
-                n++;
-            }
-        }
-        memcpy(H2, H, sizeof(H));
-        if (n < 30 || !solve(H, bc, 3) || !solve(H2, br, 3)) {
+        const double a = arm_deg * M_PI / 180;
+        double bc[3], br[3];
+        if (!arm_affine(&reg->warp, m, raw_w, raw_h, webcam_w, webcam_h, ct, st, cos(a), side * sin(a), lens_px, bc, br)) {
             return -1;
         }
         if (fabs(bc[0] - webcam_w / 2) < best) {
             best = fabs(bc[0] - webcam_w / 2);
             out->side = side;
-            // Grating in: the slit's centre wavelength is on the camera axis, and raw row y sees the
-            // slit at height (y - cy) / cos(tilt).
-            out->col[0] = bc[0];
-            out->row[0] = br[0];
-            out->col[1] = bc[2] / (ct * lens_px);
-            out->row[1] = br[2] / (ct * lens_px);
+            arm_line_from_affine(bc, br, ct, lens_px, out);
         }
     }
     return 0;
+}
+
+// ---- Lenses and grating ----
+
+int cm_registration_relens(cm_warp_t *warp, double matched[4], cm_arm_line_t *arm, double *scale, double raw_w,
+                           double raw_h, double webcam_w, double webcam_h, double pixel_mm, const cm_optics_t *from,
+                           const cm_optics_t *to)
+{
+    const double a0 = arm->side ? from->arm_deg * M_PI / 180 : 0, a = arm->side ? to->arm_deg * M_PI / 180 : 0;
+    const double ca = cos(a), sa = arm->side * sin(a);
+    const double t = warp_tilt(warp, matched), ct = cos(t), st = sin(t);
+    const double lens_px = to->camera / pixel_mm;
+    double bc[3], br[3];
+    if (!arm_affine(warp, matched, raw_w, raw_h, webcam_w, webcam_h, ct, st, cos(a0), arm->side * sin(a0),
+                    from->camera / pixel_mm, bc, br)) {
+        return -1;
+    }
+    // A slope after the collimator is a point on the slit's plane (times the collimator's focal
+    // length), and that a slope in the scene (over the objective's).
+    const double k = (to->collimator / to->objective) / (from->collimator / from->objective);
+    for (int i = 1; i < 3; i++) {
+        bc[i] *= k;
+        br[i] *= k;
+    }
+    // Back to a quadratic map, over the whole frame.
+    cm_warp_t w = {.degree = 2, .cx = (raw_w - 1) / 2, .cy = (raw_h - 1) / 2, .norm = raw_w / 2};
+    double H[36] = {0}, H2[36];
+    for (int j = 0; j <= 16; j++) {
+        for (int i = 0; i <= 16; i++) {
+            const double dx = (i / 16.0 - 0.5) * (raw_w - 1), dy = (j / 16.0 - 0.5) * (raw_h - 1);
+            const double x = dx / w.norm, y = dy / w.norm, phi[6] = {1, x, y, x * x, x * y, y * y};
+            double p, q;
+            if (!arm_slope(dx, dy, ct, st, ca, sa, lens_px, &p, &q)) {
+                return -1;
+            }
+            for (int r = 0; r < 6; r++) {
+                for (int c = 0; c < 6; c++) {
+                    H[6 * r + c] += phi[r] * phi[c];
+                }
+                w.col[r] += phi[r] * (bc[0] + bc[1] * p + bc[2] * q);
+                w.row[r] += phi[r] * (br[0] + br[1] * p + br[2] * q);
+            }
+        }
+    }
+    memcpy(H2, H, sizeof(H));
+    if (!solve(H, w.col, 6) || !solve(H2, w.row, 6)) {
+        return -1;
+    }
+    *warp = w;
+    matched[0] = matched[1] = 0;
+    matched[2] = raw_w;
+    matched[3] = raw_h;
+    *scale *= k * from->camera / to->camera;
+    if (arm->side) {
+        arm->cy = w.cy;
+        arm_line_from_affine(bc, br, ct, lens_px, arm);
+    }
+    return 0;
+}
+
+static double sind(double deg)
+{
+    return sin(deg * M_PI / 180);
+}
+
+double cm_grating_nm(const cm_optics_t *o, double dx_mm)
+{
+    const double out = (o->tilt_deg + o->arm_deg) * M_PI / 180 + atan(dx_mm / o->camera);
+    return 1e6 / o->lines_per_mm * (sin(out) - sind(o->tilt_deg));
+}
+
+static bool same_grating(const cm_optics_t *a, const cm_optics_t *b)
+{
+    return a->lines_per_mm == b->lines_per_mm && a->tilt_deg == b->tilt_deg && a->arm_deg == b->arm_deg;
 }
 
 // ---- Slit ----
@@ -1955,6 +2061,31 @@ done:
     return rc;
 }
 
+// How strongly the grating curves the slit's image: light at a small angle g out of its plane is bent
+// by g^2 / 2 times this more (grating equation, middle of the frame).
+static double smile_strength(const cm_optics_t *o)
+{
+    return (sind(o->tilt_deg + o->arm_deg) - sind(o->tilt_deg)) / cos((o->tilt_deg + o->arm_deg) * M_PI / 180);
+}
+
+void cm_smile_relens(cm_smile_t *s, double raw_h, const cm_optics_t *from, const cm_optics_t *to)
+{
+    // Same shift in angle at the same angle: the whole curve is scaled about the middle row.
+    const double k = to->camera / from->camera, cy = (raw_h - 1) / 2;
+    double kc = k;
+    if (!same_grating(from, to) && from->arm_deg > 0 && to->arm_deg > 0) {
+        kc *= smile_strength(to) / smile_strength(from);
+    }
+    s->yc = cy + (s->yc - cy) * k;
+    s->y_ref = cy + (s->y_ref - cy) * k;
+    s->ys *= k;
+    for (int i = 0; i <= s->degree; i++) {
+        s->c[i] *= kc;
+    }
+    s->rms_px *= kc;
+    s->max_abs_px *= kc;
+}
+
 // ---- Wavelength (fluorescent lamp) ----
 
 // Lines of a fluorescent lamp in the 400-700 nm range (air wavelengths, nm). The mercury lines
@@ -1990,6 +2121,47 @@ typedef struct {
     bool hg;                  // exact enough to count as a mercury line
     char name[24];
 } wl_line_t;
+
+int cm_wl_relens(cm_wl_t *w, double raw_w, const cm_optics_t *from, const cm_optics_t *to)
+{
+    const double k = to->camera / from->camera, cx = (raw_w - 1) / 2;
+    if (!same_grating(from, to) && from->arm_deg > 0 && to->arm_deg > 0) {
+        // Each column's angle after the old grating, from its wavelength; what the new one sends there.
+        const double turn = (to->tilt_deg + to->arm_deg - from->tilt_deg - from->arm_deg) * M_PI / 180;
+        const int nb = (w->degree > 2 ? w->degree : 2) + 1;
+        double H[(CM_WL_MAX_DEGREE + 1) * (CM_WL_MAX_DEGREE + 1)] = {0}, b[CM_WL_MAX_DEGREE + 1] = {0};
+        for (int i = -8; i <= 8; i++) {
+            const double x = i / 8.0;
+            const double s = cm_wl_nm(w, w->xc + x * w->xs) * 1e-6 * from->lines_per_mm + sind(from->tilt_deg);
+            if (!(fabs(s) < 1)) {
+                return -1;
+            }
+            const double nm = 1e6 / to->lines_per_mm * (sin(asin(s) + turn) - sind(to->tilt_deg));
+            double phi[CM_WL_MAX_DEGREE + 1] = {1};
+            for (int r = 1; r < nb; r++) {
+                phi[r] = phi[r - 1] * x;
+            }
+            for (int r = 0; r < nb; r++) {
+                for (int c = 0; c < nb; c++) {
+                    H[nb * r + c] += phi[r] * phi[c];
+                }
+                b[r] += phi[r] * nm;
+            }
+        }
+        if (!solve(H, b, nb)) {
+            return -1;
+        }
+        w->degree = nb - 1;
+        memcpy(w->c, b, sizeof(b));
+        w->nm_per_px = w->c[1] / w->xs;
+        w->fwhm_nm *= from->lines_per_mm / to->lines_per_mm;
+    }
+    w->xc = cx + (w->xc - cx) * k;
+    w->xs *= k;
+    w->nm_per_px /= k;
+    w->fwhm_nm *= from->collimator / to->collimator;   // the slit's width as an angle
+    return 0;
+}
 
 static void wl_single(int i, wl_line_t *l)
 {

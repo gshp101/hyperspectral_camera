@@ -541,6 +541,35 @@ header records which calibration it was taken with.
 Calibration shots taken on the scanner itself, from the **Calibration** box on the page. Results go
 into `hsi/calibration.json` (created if the card has none) and are used by every scan after.
 
+**Lenses and grating.** The top of the box shows what the calibration is using: the focal lengths of
+the objective, collimator and camera lens, the grating's lines per mm and tilt, and the angle of the
+telescope arm. Until they are set there, the menuconfig values count (6, 12 and 16 mm, 300 lines/mm at
+10 degrees, arm 9.8 degrees). They are kept in `calibration.json`, and every shot records the ones
+it was taken with. After swapping a part, type its new number and press **Use these**. What was
+measured before is then converted:
+
+| | follows | what changes |
+|---|---|---|
+| Registration | the three lenses, arm angle | the field around the slit; the slit line stays where it is |
+| Slit | camera lens | its distance from the middle of the frame |
+| Smile | camera lens, grating | how strong it is and how it stretches over the rows |
+| Wavelength | camera lens, grating | nm per column and the wavelength in the middle |
+| Resolution (nm) | collimator, grating | the width of a line in the last lamp scan |
+
+The conversion takes every part to sit exactly where the design has it, so it is an estimate: focus,
+then take the shots again when you can. The page says which results are converted ones. The file keeps
+what was measured, so going back to the old numbers gives the old calibration back. If no part was
+swapped and only the numbers were wrong, tick the box: the shots taken under the wrong numbers are kept
+as measured, and only the slit line of the angled arm, which is worked out from the camera lens and
+the arm angle, is worked out again.
+
+The page also shows the spectrum to expect from the design. The width of the slit is not needed
+anywhere: the lamp scan measures the resolution from the lamp's lines.
+
+API: `POST /api/calibration/optics?objective=6&collimator=12&camera=16&lines=300&tilt=10&arm=9.8`
+(what is left out stays; `&relabel=1` for the tick box). Scan headers record `"optics"`, and
+`"adjusted": true` on what was converted.
+
 1. **Registration** (slit and grating out). Point at a flat, well lit, detailed scene (a
    poster or newspaper) at your usual scanning distance, since the two cameras sit side by
    side and the match is exact only at the distance it was taken. Press **Take registration
@@ -574,8 +603,8 @@ into `hsi/calibration.json` (created if the card has none) and are used by every
    **Angled telescope arm.** In the printed spectrograph the telescope arm is turned 9.8 degrees
    from the camera, the grating's diffraction angle. With the grating out the light goes straight
    on, so the camera looks past the slit, which falls about 2.8 mm off the middle of the sensor
-   and outside the frame. The shot works out from the arm angle and the 16 mm lens (menuconfig:
-   Hyperspectral camera) where the slit falls on the webcam once the grating is back. Of left,
+   and outside the frame. The shot works out from the arm angle and the camera lens (both set under
+   **Lenses and grating**) where the slit falls on the webcam once the grating is back. Of left,
    right and no angle it takes the one that puts the slit nearest the middle of the webcam
    picture, so the webcam has to point along the telescope, within about 10 degrees. Webcam lens
    distortion is not corrected and can move the line a few pixels. If the lenses light only part
@@ -614,8 +643,9 @@ into `hsi/calibration.json` (created if the card has none) and are used by every
    exact wavelength; a pair too close to split is matched at its mean. A quadratic (straight
    line with fewer than four lines) is then fitted from raw column to wavelength, weighting
    the mercury lines most. At least two mercury lines must match. The search starts from the
-   Pi's wavelength list in `calibration.json` (or the previous fit) but finds the lines even
-   if that is 80 nm or 30% off. With a sweep of 0 the motor stays still and 16 frames are
+   previous fit, or for the printed spectrograph from the spectrum its grating and camera lens should
+   give (otherwise from the Pi's wavelength list in `calibration.json`), and finds the lines even
+   if that is 80 nm or 30% off. So the grating and the camera lens have to be set about right. With a sweep of 0 the motor stays still and 16 frames are
    added: point the slit straight at the lamp. Automatic exposure starts at 20 ms and halves
    whenever a frame saturates; saturated rows are left out. **Cancel** stops the scan.
    The result is the wavelength of every raw column for smile-corrected rows. The lines run
@@ -663,7 +693,8 @@ wavelength scans: a tri-phosphor lamp in a few frames of a daylight scene (with 
 colours, noise and a saturated frame), sharper lines, a starting guess 35 nm and 15% off, a
 mercury-only lamp, and a scan without a lamp that must be refused. `test_orientation` takes a
 simulated 1280x800 camera mounted in all 8 ways through the registration, the turning of its
-packed frames and the check afterwards, and registers on repeating bookshelves.
+packed frames and the check afterwards, and registers on repeating bookshelves. `test_optics` converts simulated calibrations to other lenses and
+gratings and compares them with the exact answer.
 
 ## Using it
 

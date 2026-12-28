@@ -607,7 +607,7 @@ static esp_err_t webcam_status_get(httpd_req_t *req)
     char state[128], formats[512];
     json_escape(webcam_state(), state, sizeof(state));
     json_escape(webcam_formats(), formats, sizeof(formats));
-    const size_t size = 6144;
+    const size_t size = 8192;
     char *body = malloc(size);
     if (!body) {
         return httpd_resp_send_500(req);
@@ -718,12 +718,28 @@ static esp_err_t start_viewfinder_server(void)
 
 #define FIELD_PER_EDGE 8   // points on each edge of the camera's outline on the viewfinder
 
+static int optics_json(char *out, size_t size, const cm_optics_t *o)
+{
+    return snprintf(out, size,
+                    "{\"objective_mm\":%g,\"collimator_mm\":%g,\"camera_mm\":%g,\"grating_lines_per_mm\":%g,"
+                    "\"grating_tilt_deg\":%g,\"arm_angle_deg\":%g}",
+                    o->objective, o->collimator, o->camera, o->lines_per_mm, o->tilt_deg, o->arm_deg);
+}
+
+// The optics a section was measured with, as the rest of its JSON object.
+static int made_with(char *out, size_t size, const cm_optics_t *o, bool adjusted)
+{
+    int n = snprintf(out, size, ",\"adjusted\":%s,\"optics\":", adjusted ? "true" : "false");
+    n += optics_json(out + n, size - n, o);
+    return n + snprintf(out + n, size - n, "}");
+}
+
 static esp_err_t calibration_get_handler(httpd_req_t *req)
 {
     const calibration_t *c = calibration_get();
     char src[2 * sizeof(c->source)];
     json_escape(c->source, src, sizeof(src));
-    const size_t size = 4096;
+    const size_t size = 8192;
     char *body = malloc(size);
     if (!body) {
         return httpd_resp_send_500(req);
@@ -737,21 +753,32 @@ static esp_err_t calibration_get_handler(httpd_req_t *req)
                      "\"time\":\"%s\"},"
                      "\"arm_angle_deg\":%.1f,\"window\":{\"ul\":[%u,%u],\"lr\":[%u,%u],\"mapped\":%s},"
                      "\"target\":{\"center\":[%d,%d],\"radius\":%d},\"webcam_offset\":[%d,%d],"
-                     "\"slit\":{\"x\":%.2f,\"cy\":%.1f,\"dxdy\":%.5f,\"measured\":%s,\"time\":\"%s\"}",
+                     "\"slit\":{\"x\":%.2f,\"cy\":%.1f,\"dxdy\":%.5f,\"measured\":%s,\"time\":\"%s\"",
                      c->loaded ? "true" : "false", src, c->sensor, c->raw_w, c->raw_h, c->ignored,
                      c->orientation.measured ? "true" : "false", cm_orient_code(c->orientation.orient), 90 * turns,
-                     mirrored ? "true" : "false", c->orientation.tilt_deg, c->orientation.time, CONFIG_HSI_ARM_ANGLE_TENTHS / 10.0,
+                     mirrored ? "true" : "false", c->orientation.tilt_deg, c->orientation.time, c->optics.arm_deg,
                      c->win_x0, c->win_y0,
                      c->win_x1, c->win_y1, c->window_mapped ? "true" : "false",
                      c->target_x, c->target_y, c->target_r, c->offset_x, c->offset_y, c->slit.x,
                      c->slit.cy, c->slit.dxdy, c->slit.measured ? "true" : "false", c->slit.time);
+    n += made_with(body + n, size - n, &c->slit.optics, c->slit.adjusted);
+    cal_expected_t ex;
+    calibration_expected(&ex);
+    n += snprintf(body + n, size - n, ",\"optics\":");
+    n += optics_json(body + n, size - n, &c->optics);
+    n += snprintf(body + n, size - n,
+                  ",\"optics_time\":\"%s\",\"expected\":{\"nm_per_px\":%.3f,\"middle_nm\":%.0f,\"frame_nm\":[%.0f,%.0f],"
+                  "\"field_deg\":%.1f}",
+                  c->optics_time, ex.nm_per_px, ex.nm_mid, ex.nm_lo, ex.nm_hi, ex.field_deg);
     const cal_registration_t *r = &c->reg;
     if (r->valid) {
         n += snprintf(body + n, size - n,
                       ",\"registration\":{\"time\":\"%s\",\"ncc\":%.3f,\"overlap\":%.2f,\"scale\":%.4f,"
-                      "\"rotation_deg\":%.2f,\"mirrored\":%s,\"arm_side\":%d,\"webcam_size\":[%u,%u]},\"slit_line\":[",
+                      "\"rotation_deg\":%.2f,\"mirrored\":%s,\"arm_side\":%d,\"webcam_size\":[%u,%u]",
                       r->time, r->ncc, r->overlap, r->scale, r->rotation_deg, r->mirrored ? "true" : "false",
                       r->arm.side, r->webcam_w, r->webcam_h);
+        n += made_with(body + n, size - n, &r->optics, r->adjusted);
+        n += snprintf(body + n, size - n, ",\"slit_line\":[");
         // Where the slit falls on the viewfinder: 9 points from the top to the bottom window row.
         for (int k = 0; k <= 8; k++) {
             double col, row, y = c->win_y0 + (c->win_y1 - 1 - c->win_y0) * k / 8.0;
@@ -773,9 +800,10 @@ static esp_err_t calibration_get_handler(httpd_req_t *req)
     if (sm->valid) {
         n += snprintf(body + n, size - n,
                       ",\"smile\":{\"time\":\"%s\",\"max_abs_px\":%.3f,\"rms_px\":%.3f,\"y_ref\":%.1f,"
-                      "\"shift_first_row\":%.3f,\"shift_last_row\":%.3f}",
+                      "\"shift_first_row\":%.3f,\"shift_last_row\":%.3f",
                       sm->time, sm->fit.max_abs_px, sm->fit.rms_px, sm->fit.y_ref,
                       cm_smile_shift(&sm->fit, c->win_y0), cm_smile_shift(&sm->fit, c->win_y1 - 1));
+        n += made_with(body + n, size - n, &sm->optics, sm->adjusted);
     } else {
         n += snprintf(body + n, size - n, ",\"smile\":null");
     }
@@ -787,10 +815,11 @@ static esp_err_t calibration_get_handler(httpd_req_t *req)
         }
         n += snprintf(body + n, size - n,
                       ",\"wavelength\":{\"time\":\"%s\",\"rms_nm\":%.3f,\"nm_per_px\":%.4f,\"fwhm_nm\":%.2f,"
-                      "\"lines\":%d,\"hg_lines\":%d,\"smile_applied\":%s,\"window_nm\":[%.2f,%.2f]}",
+                      "\"lines\":%d,\"hg_lines\":%d,\"smile_applied\":%s,\"window_nm\":[%.2f,%.2f]",
                       wl->time, wl->fit.rms_nm, wl->fit.nm_per_px, wl->fit.fwhm_nm, used, wl->fit.hg_lines,
                       wl->smile_applied ? "true" : "false", cm_wl_nm(&wl->fit, c->win_x0),
                       cm_wl_nm(&wl->fit, c->win_x1 - 1));
+        n += made_with(body + n, size - n, &wl->optics, wl->adjusted);
     } else {
         n += snprintf(body + n, size - n, ",\"wavelength\":null");
     }
@@ -916,6 +945,54 @@ static esp_err_t calibrate_slit_post(httpd_req_t *req)
     time_t now = time(NULL);
     strftime(slit.time, sizeof(slit.time), "%Y-%m-%dT%H:%M:%S", localtime(&now));
     if (calibration_save_slit(&slit) != ESP_OK) {
+        return send_json(req, "500 Internal Server Error", "{\"error\":\"could not save calibration.json\"}");
+    }
+    return calibration_get_handler(req);
+}
+
+// A number from the query; false if it is missing or not a plain number.
+static bool query_number(httpd_req_t *req, const char *key, double *out)
+{
+    char v[16], *end;
+    if (!query_param(req, key, v, sizeof(v))) {
+        return false;
+    }
+    *out = strtod(v, &end);
+    return end != v && *end == 0;
+}
+
+// POST /api/calibration/optics?objective=6&collimator=12&camera=16&lines=300&tilt=10&arm=9.8[&relabel=1]
+// The lenses (mm) and the grating (lines per mm, degrees) fitted now; one that is left out stays as it
+// is. What was calibrated with other optics is converted to them. relabel=1: no part was changed, only
+// the numbers were wrong.
+static esp_err_t calibration_optics_post(httpd_req_t *req)
+{
+    cm_optics_t o = calibration_get()->optics;
+    const struct {
+        const char *key;
+        double *value;
+    } params[] = {{"objective", &o.objective}, {"collimator", &o.collimator}, {"camera", &o.camera},
+                  {"lines", &o.lines_per_mm}, {"tilt", &o.tilt_deg}, {"arm", &o.arm_deg}};
+    char v[16];
+    for (size_t i = 0; i < sizeof(params) / sizeof(params[0]); i++) {
+        if (query_param(req, params[i].key, v, sizeof(v)) && !query_number(req, params[i].key, params[i].value)) {
+            snprintf(v, sizeof(v), "%s", params[i].key);
+            char body[64];
+            snprintf(body, sizeof(body), "{\"error\":\"%s must be a number\"}", v);
+            return send_json(req, "400 Bad Request", body);
+        }
+    }
+    const bool relabel = query_param(req, "relabel", v, sizeof(v)) && atoi(v) != 0;
+    if (calsteps_busy() || scan_running()) {
+        return send_json(req, "409 Conflict", "{\"error\":\"a scan or calibration shot is running\"}");
+    }
+    esp_err_t err = calibration_save_optics(&o, relabel);
+    if (err == ESP_ERR_INVALID_ARG) {
+        return send_json(req, "400 Bad Request",
+                         "{\"error\":\"focal lengths must be 1 to 200 mm, the grating 50 to 2400 lines per mm, and tilt plus arm "
+                         "angle 0 to 80 degrees\"}");
+    }
+    if (err != ESP_OK) {
         return send_json(req, "500 Internal Server Error", "{\"error\":\"could not save calibration.json\"}");
     }
     return calibration_get_handler(req);
@@ -1091,6 +1168,7 @@ esp_err_t web_start(void)
         {.uri = "/api/scan/cancel", .method = HTTP_POST, .handler = scan_cancel_post},
         {.uri = "/api/calibration", .method = HTTP_GET, .handler = calibration_get_handler},
         {.uri = "/api/calibration/offset", .method = HTTP_POST, .handler = calibration_offset_post},
+        {.uri = "/api/calibration/optics", .method = HTTP_POST, .handler = calibration_optics_post},
         {.uri = "/api/calibration/window", .method = HTTP_POST, .handler = calibration_window_post},
         {.uri = "/api/calibrate/start", .method = HTTP_POST, .handler = calibrate_start_post},
         {.uri = "/api/calibrate/status", .method = HTTP_GET, .handler = calibrate_status_get},

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "cJSON.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -18,6 +19,67 @@ static const char *TAG = "calibration";
 static calibration_t s_cal;
 static cJSON *s_json;   // the whole file, kept so a save keeps the fields we do not use
 static SemaphoreHandle_t s_lock;
+
+static cm_optics_t default_optics(void)
+{
+    return (cm_optics_t){
+        .objective = CONFIG_HSI_OBJ_LENS_TENTHS_MM / 10.0,
+        .collimator = CONFIG_HSI_COLL_LENS_TENTHS_MM / 10.0,
+        .camera = CONFIG_HSI_CAM_LENS_TENTHS_MM / 10.0,
+        .lines_per_mm = CONFIG_HSI_GRATING_LINES_PER_MM,
+        .tilt_deg = CONFIG_HSI_GRATING_TILT_TENTHS / 10.0,
+        .arm_deg = CONFIG_HSI_ARM_ANGLE_TENTHS / 10.0,
+    };
+}
+
+static bool same(double a, double b)
+{
+    return fabs(a - b) < 0.005;
+}
+
+// The same optics as far as the registration goes (the grating is out).
+static bool same_view(const cm_optics_t *a, const cm_optics_t *b)
+{
+    return same(a->objective, b->objective) && same(a->collimator, b->collimator) && same(a->camera, b->camera) &&
+           same(a->arm_deg, b->arm_deg);
+}
+
+// The same from the slit to the camera, grating out: all that counts for the slit shot.
+static bool same_bench(const cm_optics_t *a, const cm_optics_t *b)
+{
+    return same(a->collimator, b->collimator) && same(a->camera, b->camera) && same(a->arm_deg, b->arm_deg);
+}
+
+// The same with the grating in: all that counts for the smile and the wavelengths.
+static bool same_spectrometer(const cm_optics_t *a, const cm_optics_t *b)
+{
+    return same_bench(a, b) && same(a->lines_per_mm, b->lines_per_mm) && same(a->tilt_deg, b->tilt_deg);
+}
+
+static bool same_optics(const cm_optics_t *a, const cm_optics_t *b)
+{
+    return same(a->objective, b->objective) && same_spectrometer(a, b);
+}
+
+// False for NaN too.
+static bool in_range(double v, double lo, double hi)
+{
+    return v >= lo && v <= hi;
+}
+
+static bool optics_ok(const cm_optics_t *o)
+{
+    return in_range(o->objective, CAL_LENS_MIN_MM, CAL_LENS_MAX_MM) && in_range(o->collimator, CAL_LENS_MIN_MM, CAL_LENS_MAX_MM) &&
+           in_range(o->camera, CAL_LENS_MIN_MM, CAL_LENS_MAX_MM) &&
+           in_range(o->lines_per_mm, CAL_GRATING_MIN_LINES, CAL_GRATING_MAX_LINES) &&
+           in_range(o->tilt_deg, 0, CAL_ANGLE_MAX_DEG) && in_range(o->arm_deg, 0, CAL_ANGLE_MAX_DEG) &&
+           o->tilt_deg + o->arm_deg <= CAL_ANGLE_MAX_DEG;
+}
+
+static double pixel_mm(void)
+{
+    return hsi_sensor_pixel_um(hsi_camera_sensor_assumed()) / 1000.0;
+}
 
 static void slit_default(cal_slit_t *s)
 {
@@ -115,6 +177,7 @@ static void set_defaults(void)
     s_cal.raw_w = hsi_camera_width();
     s_cal.raw_h = hsi_camera_height();
     s_cal.orientation.orient = hsi_camera_orientation();
+    s_cal.optics = default_optics();
     // The Kconfig window is in HQ camera coordinates.
     const raw_frame_t hq = sensor_frame(HSI_SENSOR_IMX477);
     set_window(CONFIG_HSI_WINDOW_X0, CONFIG_HSI_WINDOW_Y0, CONFIG_HSI_WINDOW_X1, CONFIG_HSI_WINDOW_Y1, &hq);
@@ -164,6 +227,26 @@ static int get_nums(const cJSON *obj, const char *key, double *out, int n)
         out[k++] = e->valuedouble;
     }
     return k;
+}
+
+// Optics from calibration.json; what is not given is the menuconfig value.
+static cm_optics_t get_optics(const cJSON *v)
+{
+    cm_optics_t o = default_optics();
+    const cm_optics_t def = o;
+    o.objective = get_num(v, "objective_mm", o.objective);
+    o.collimator = get_num(v, "collimator_mm", o.collimator);
+    o.camera = get_num(v, "camera_mm", o.camera);
+    o.lines_per_mm = get_num(v, "grating_lines_per_mm", o.lines_per_mm);
+    o.tilt_deg = get_num(v, "grating_tilt_deg", o.tilt_deg);
+    o.arm_deg = get_num(v, "arm_angle_deg", o.arm_deg);
+    return optics_ok(&o) ? o : def;
+}
+
+// The optics a section was measured with (no "optics" key: the menuconfig ones).
+static cm_optics_t section_optics(const cJSON *o)
+{
+    return get_optics(cJSON_GetObjectItemCaseSensitive(o, "optics"));
 }
 
 static void get_str(const cJSON *obj, const char *key, char *out, size_t len)
@@ -234,6 +317,18 @@ static void load_registration(const cJSON *o)
     }
     r->exposure_us = get_num(o, "exposure_us", 0);
     get_str(o, "time", r->time, sizeof(r->time));
+    r->optics = section_optics(o);
+    if (!same_view(&r->optics, &s_cal.optics)) {
+        double scale = r->scale;
+        if (cm_registration_relens(&r->warp, r->matched, &r->arm, &scale, s_cal.raw_w, s_cal.raw_h, r->webcam_w, r->webcam_h,
+                                   pixel_mm(), &r->optics, &s_cal.optics) != 0) {
+            ESP_LOGW(TAG, "registration in %s cannot be converted to the present optics, ignored", CAL_PATH);
+            memset(r, 0, sizeof(*r));
+            return;
+        }
+        r->scale = scale;
+        r->adjusted = true;
+    }
     r->valid = true;
 }
 
@@ -261,6 +356,11 @@ static void load_smile(const cJSON *o)
     }
     s->exposure_us = get_num(o, "exposure_us", 0);
     get_str(o, "time", s->time, sizeof(s->time));
+    s->optics = section_optics(o);
+    if (!same_spectrometer(&s->optics, &s_cal.optics)) {
+        cm_smile_relens(f, s_cal.raw_h, &s->optics, &s_cal.optics);
+        s->adjusted = true;
+    }
     s->valid = true;
 }
 
@@ -310,6 +410,15 @@ static void load_wavelength(const cJSON *o)
     w->angle_deg = get_num(o, "angle", 0);
     w->exposure_us = get_num(o, "exposure_us", 0);
     get_str(o, "time", w->time, sizeof(w->time));
+    w->optics = section_optics(o);
+    if (!same_spectrometer(&w->optics, &s_cal.optics)) {
+        if (cm_wl_relens(f, s_cal.raw_w, &w->optics, &s_cal.optics) != 0) {
+            ESP_LOGW(TAG, "wavelength in %s cannot be converted to the present grating, ignored", CAL_PATH);
+            memset(w, 0, sizeof(*w));
+            return;
+        }
+        w->adjusted = true;
+    }
     w->valid = true;
 }
 
@@ -370,6 +479,7 @@ static void apply_orientation(const cJSON *root)
 }
 
 static void apply_json(const cJSON *root);
+static void apply_sections(const cJSON *root);
 
 esp_err_t calibration_load(void)
 {
@@ -404,7 +514,18 @@ esp_err_t calibration_load(void)
 static void apply_json(const cJSON *root)
 {
     apply_orientation(root);
+    apply_sections(root);
+}
+
+// Everything but the orientation, on top of set_defaults.
+static void apply_sections(const cJSON *root)
+{
     int a, b, c, d;
+    const cJSON *op = cJSON_GetObjectItemCaseSensitive(root, "optics");
+    if (cJSON_IsObject(op)) {
+        s_cal.optics = get_optics(op);
+        get_str(op, "time", s_cal.optics_time, sizeof(s_cal.optics_time));
+    }
     const cJSON *win = cJSON_GetObjectItemCaseSensitive(root, "window");
     if (get_pair(win, "ul", &a, &b) && get_pair(win, "lr", &c, &d) && a >= 0 && b >= 0 && c > a && d > b) {
         // "sensor" in the window object: the frame it is in (Pi files have none: the HQ camera).
@@ -415,6 +536,14 @@ static void apply_json(const cJSON *root)
         if (get_pair(win, "frame", &fw, &fh) && fw > 0 && fh > 0) {
             f.w = fw;
             f.h = fh;
+        }
+        if (cJSON_IsString(ws)) {
+            // Set on this scanner: with another camera lens the same wavelengths and slit heights
+            // are further from or closer to the middle. (The Pi's window has no known lenses.)
+            const cm_optics_t was = section_optics(win);
+            if (!same(was.camera, s_cal.optics.camera)) {
+                f.pixel_um *= s_cal.optics.camera / was.camera;
+            }
         }
         set_window(a, b, c, d, &f);
     }
@@ -445,6 +574,14 @@ static void apply_json(const cJSON *root)
         s_cal.slit.contrast = get_num(o, "contrast", 0);
         s_cal.slit.measured = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(o, "measured"));
         get_str(o, "time", s_cal.slit.time, sizeof(s_cal.slit.time));
+        s_cal.slit.optics = section_optics(o);
+        if (!same_bench(&s_cal.slit.optics, &s_cal.optics)) {
+            const double k = s_cal.optics.camera / s_cal.slit.optics.camera;
+            const double cx = (s_cal.raw_w - 1) / 2.0, cy = (s_cal.raw_h - 1) / 2.0;
+            s_cal.slit.x = cx + (s_cal.slit.x - cx) * k;
+            s_cal.slit.cy = cy + (s_cal.slit.cy - cy) * k;
+            s_cal.slit.adjusted = true;
+        }
     }
     o = cJSON_GetObjectItemCaseSensitive(root, "smile");
     if (cJSON_IsObject(o) && section_matches(o, "smile")) {
@@ -499,14 +636,31 @@ static void ensure_json_locked(void)
     }
 }
 
+static cJSON *optics_json(const cm_optics_t *v)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "objective_mm", v->objective);
+    cJSON_AddNumberToObject(o, "collimator_mm", v->collimator);
+    cJSON_AddNumberToObject(o, "camera_mm", v->camera);
+    cJSON_AddNumberToObject(o, "grating_lines_per_mm", v->lines_per_mm);
+    cJSON_AddNumberToObject(o, "grating_tilt_deg", v->tilt_deg);
+    cJSON_AddNumberToObject(o, "arm_angle_deg", v->arm_deg);
+    return o;
+}
+
+static void set_item(cJSON *o, const char *key, cJSON *item)
+{
+    if (cJSON_GetObjectItemCaseSensitive(o, key)) {
+        cJSON_ReplaceItemInObjectCaseSensitive(o, key, item);
+    } else {
+        cJSON_AddItemToObject(o, key, item);
+    }
+}
+
 static void put_item_locked(const char *key, cJSON *item)
 {
     ensure_json_locked();
-    if (cJSON_GetObjectItemCaseSensitive(s_json, key)) {
-        cJSON_ReplaceItemInObjectCaseSensitive(s_json, key, item);
-    } else {
-        cJSON_AddItemToObject(s_json, key, item);
-    }
+    set_item(s_json, key, item);
 }
 
 // Marks a section with what its raw coordinates depend on (see section_matches).
@@ -514,11 +668,93 @@ static void tag_section(cJSON *o)
 {
     cJSON_AddStringToObject(o, "sensor", s_cal.sensor);
     cJSON_AddNumberToObject(o, "orientation", cm_orient_code(s_cal.orientation.orient));
+    cJSON_AddItemToObject(o, "optics", optics_json(&s_cal.optics));
 }
 
 static cJSON *doubles(const double *v, int n)
 {
     return cJSON_CreateDoubleArray(v, n);
+}
+
+static cJSON *arm_json(const cm_arm_line_t *l, double arm_deg)
+{
+    cJSON *a = cJSON_CreateObject();
+    cJSON_AddStringToObject(a, "about", "angled telescope arm: slit at raw row y = webcam col[0]+col[1]*(y-cy), "
+                                        "row[0]+row[1]*(y-cy)");
+    cJSON_AddNumberToObject(a, "angle_deg", arm_deg);
+    cJSON_AddNumberToObject(a, "side", l->side);
+    cJSON_AddNumberToObject(a, "cy", l->cy);
+    cJSON_AddItemToObject(a, "col", doubles(l->col, 2));
+    cJSON_AddItemToObject(a, "row", doubles(l->row, 2));
+    return a;
+}
+
+// The slit line of a registration that is as measured, worked out again for other optics.
+static bool arm_again(const cal_registration_t *r, const cm_optics_t *o, cm_arm_line_t *arm)
+{
+    const double *m = r->matched;
+    cm_reg_result_t *res = calloc(1, sizeof(*res));
+    if (!res) {
+        return false;
+    }
+    res->warp = r->warp;
+    res->x0 = m[0];
+    res->y0 = m[1];
+    res->x1 = m[2];
+    res->y1 = m[3];
+    int rc = cm_arm_line(res, s_cal.raw_w, s_cal.raw_h, r->webcam_w, r->webcam_h, o->arm_deg,
+                         o->camera / pixel_mm(), arm);
+    free(res);
+    return rc == 0;
+}
+
+esp_err_t calibration_save_optics(const cm_optics_t *v, bool relabel)
+{
+    if (!optics_ok(v)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const cm_optics_t old = s_cal.optics;
+    cm_arm_line_t arm;
+    const bool new_arm = relabel && s_cal.reg.valid && !s_cal.reg.adjusted &&
+                         !(same(old.camera, v->camera) && same(old.arm_deg, v->arm_deg));
+    if (new_arm && !arm_again(&s_cal.reg, v, &arm)) {
+        return ESP_FAIL;
+    }
+    char ts[24];
+    time_t now = time(NULL);
+    strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%S", localtime(&now));
+    cJSON *o = optics_json(v);
+    cJSON_AddStringToObject(o, "about", "lenses and grating fitted now. Each section below says which it was measured with "
+                                        "and is converted when it is loaded");
+    cJSON_AddStringToObject(o, "time", ts);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    put_item_locked("optics", o);
+    // Label every section measured here, so that it no longer hangs on the menuconfig values.
+    static const char *const sections[] = {"window", "registration", "slit", "smile", "wavelength"};
+    for (size_t i = 0; i < sizeof(sections) / sizeof(sections[0]); i++) {
+        cJSON *s = cJSON_GetObjectItemCaseSensitive(s_json, sections[i]);
+        if (!cJSON_IsObject(s) || (i == 0 && !cJSON_GetObjectItemCaseSensitive(s, "sensor"))) {
+            continue;   // not there, or the Pi's window
+        }
+        const cm_optics_t was = section_optics(s);
+        set_item(s, "optics", optics_json(relabel && same_optics(&was, &old) ? v : &was));
+    }
+    if (new_arm) {
+        cJSON *s = cJSON_GetObjectItemCaseSensitive(s_json, "registration");
+        cJSON_DeleteItemFromObjectCaseSensitive(s, "arm");
+        if (arm.side) {
+            cJSON_AddItemToObject(s, "arm", arm_json(&arm, v->arm_deg));
+        }
+    }
+    esp_err_t err = save_locked();
+    const cal_orientation_t orientation = s_cal.orientation;
+    set_defaults();
+    s_cal.orientation = orientation;
+    apply_sections(s_json);
+    xSemaphoreGive(s_lock);
+    ESP_LOGI(TAG, "optics set to %g / %g / %g mm, grating %g/mm at %g deg, arm %g deg (%s)", v->objective, v->collimator,
+             v->camera, v->lines_per_mm, v->tilt_deg, v->arm_deg, esp_err_to_name(err));
+    return err;
 }
 
 esp_err_t calibration_set_offset_at(int col, int row)
@@ -558,15 +794,7 @@ esp_err_t calibration_save_registration(const cal_registration_t *r)
     cJSON_AddNumberToObject(o, "rotation_deg", r->rotation_deg);
     cJSON_AddBoolToObject(o, "mirrored", r->mirrored);
     if (r->arm.side) {
-        cJSON *a = cJSON_CreateObject();
-        cJSON_AddStringToObject(a, "about", "angled telescope arm: slit at raw row y = webcam col[0]+col[1]*(y-cy), "
-                                            "row[0]+row[1]*(y-cy)");
-        cJSON_AddNumberToObject(a, "angle_deg", CONFIG_HSI_ARM_ANGLE_TENTHS / 10.0);
-        cJSON_AddNumberToObject(a, "side", r->arm.side);
-        cJSON_AddNumberToObject(a, "cy", r->arm.cy);
-        cJSON_AddItemToObject(a, "col", doubles(r->arm.col, 2));
-        cJSON_AddItemToObject(a, "row", doubles(r->arm.row, 2));
-        cJSON_AddItemToObject(o, "arm", a);
+        cJSON_AddItemToObject(o, "arm", arm_json(&r->arm, s_cal.optics.arm_deg));
     }
     cJSON_AddNumberToObject(o, "exposure_us", r->exposure_us);
     cJSON_AddStringToObject(o, "time", r->time);
@@ -574,6 +802,8 @@ esp_err_t calibration_save_registration(const cal_registration_t *r)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_cal.reg = *r;
     s_cal.reg.valid = true;
+    s_cal.reg.optics = s_cal.optics;
+    s_cal.reg.adjusted = false;
     put_item_locked("registration", o);
     esp_err_t err = save_locked();
     xSemaphoreGive(s_lock);
@@ -644,6 +874,8 @@ esp_err_t calibration_save_slit(const cal_slit_t *s)
     cJSON *o = slit_json(s);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_cal.slit = *s;
+    s_cal.slit.optics = s_cal.optics;
+    s_cal.slit.adjusted = false;
     put_item_locked("slit", o);
     esp_err_t err = save_locked();
     xSemaphoreGive(s_lock);
@@ -681,6 +913,8 @@ esp_err_t calibration_save_smile(const cal_smile_t *s)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_cal.smile = *s;
     s_cal.smile.valid = true;
+    s_cal.smile.optics = s_cal.optics;
+    s_cal.smile.adjusted = false;
     put_item_locked("smile", o);
     esp_err_t err = save_locked();
     xSemaphoreGive(s_lock);
@@ -744,10 +978,37 @@ esp_err_t calibration_save_wavelength(const cal_wavelength_t *w)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_cal.wl = *w;
     s_cal.wl.valid = true;
+    s_cal.wl.optics = s_cal.optics;
+    s_cal.wl.adjusted = false;
     put_item_locked("wavelength", o);
     esp_err_t err = save_locked();
     xSemaphoreGive(s_lock);
     return err;
+}
+
+// True for the printed spectrograph, whose spectrum follows from the grating and the lenses. The
+// registration saw whether the arm is angled. Before one, the arm angle that was set counts, unless the
+// Pi's own wavelength list is there for the Pi's camera.
+static bool design_known(void)
+{
+    if (s_cal.optics.arm_deg <= 0) {
+        return false;
+    }
+    if (s_cal.reg.valid) {
+        return s_cal.reg.arm.side != 0;
+    }
+    return s_cal.pi_wl_n < 2 || hsi_camera_sensor_assumed() != HSI_SENSOR_IMX477;
+}
+
+void calibration_expected(cal_expected_t *e)
+{
+    const cm_optics_t *l = &s_cal.optics;
+    const double p = pixel_mm(), half = (s_cal.raw_w - 1) / 2.0 * p;
+    e->nm_per_px = cm_grating_nm(l, p / 2) - cm_grating_nm(l, -p / 2);
+    e->nm_mid = cm_grating_nm(l, 0);
+    e->nm_lo = cm_grating_nm(l, -half);
+    e->nm_hi = cm_grating_nm(l, half);
+    e->field_deg = 2 * atan(s_cal.raw_h * p / 2 * l->collimator / l->camera / l->objective) * 180 / M_PI;
 }
 
 void calibration_wavelength_prior(double *x0, double *nm0, double *nm_per_px)
@@ -756,6 +1017,13 @@ void calibration_wavelength_prior(double *x0, double *nm0, double *nm_per_px)
         *x0 = s_cal.wl.fit.xc;
         *nm0 = s_cal.wl.fit.c[0];
         *nm_per_px = s_cal.wl.fit.c[1] / s_cal.wl.fit.xs;
+    } else if (design_known()) {
+        cal_expected_t e;
+        calibration_expected(&e);
+        *x0 = (s_cal.raw_w - 1) / 2.0;
+        *nm0 = cm_grating_nm(&s_cal.optics, 0);
+        // Longer wavelengths are bent further, away from the side the slit is on.
+        *nm_per_px = s_cal.reg.valid && s_cal.reg.arm.side > 0 ? -e.nm_per_px : e.nm_per_px;
     } else if (s_cal.pi_wl_n >= 2) {
         *x0 = s_cal.pi_wl_x0;
         *nm0 = s_cal.pi_wl_nm0;

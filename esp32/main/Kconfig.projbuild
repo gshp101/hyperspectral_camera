@@ -84,10 +84,36 @@ menu "Hyperspectral scanner"
                 past the slit by this much, and the registration shot corrects
                 for it. It finds the side by itself, and whether there is an
                 angle at all.
+        config HSI_OBJ_LENS_TENTHS_MM
+            int "Objective lens focal length, tenths of a millimetre"
+            range 10 2000
+            default 60
+            help
+                The lenses, the grating and the arm angle are only the starting
+                point. They are set on the web page (Calibration) and kept in
+                calibration.json. A calibration that does not say which ones it
+                was made with is taken to be from these.
+        config HSI_COLL_LENS_TENTHS_MM
+            int "Collimator lens focal length, tenths of a millimetre"
+            range 10 2000
+            default 120
         config HSI_CAM_LENS_TENTHS_MM
             int "Spectrometer camera lens focal length, tenths of a millimetre"
             range 10 2000
             default 160
+        config HSI_GRATING_LINES_PER_MM
+            int "Grating lines per mm"
+            range 50 2400
+            default 300
+        config HSI_GRATING_TILT_TENTHS
+            int "Grating tilt to the telescope arm, tenths of a degree"
+            range 0 600
+            default 100
+            help
+                With the grating's lines, the arm angle and the camera lens this
+                gives the expected spectrum, which is where the first wavelength
+                scan looks for the lamp's lines (grating_tilt in
+                stl/src/common.scad).
         config HSI_MIPI_LDO_CHAN
             int "Internal LDO channel for the MIPI PHY"
             default 3

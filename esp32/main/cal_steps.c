@@ -351,8 +351,9 @@ static void do_registration(void)
         .matched = {res->x0, res->y0, res->x1, res->y1},
         .exposure_us = fr.exposure_us,
     };
-    const double lens_px = CONFIG_HSI_CAM_LENS_TENTHS_MM * 100.0 / hsi_sensor_pixel_um(hsi_camera_sensor());
-    if (cm_arm_line(res, fr.width, fr.height, ww, wh, CONFIG_HSI_ARM_ANGLE_TENTHS / 10.0, lens_px, &reg.arm) != 0) {
+    const cm_optics_t *optics = &calibration_get()->optics;
+    const double lens_px = optics->camera * 1000.0 / hsi_sensor_pixel_um(hsi_camera_sensor());
+    if (cm_arm_line(res, fr.width, fr.height, ww, wh, optics->arm_deg, lens_px, &reg.arm) != 0) {
         fail("the two pictures overlap too little to place the slit; aim the webcam along the telescope and try again");
         goto end;
     }
@@ -375,7 +376,7 @@ static void do_registration(void)
     char note[96], tip[200] = "", place[260];
     exposure_note(p995, sat, note, sizeof(note));
     int pl = reg.arm.side ? snprintf(place, sizeof(place), " Corrected for the telescope arm's %.1f deg to the %s.",
-                                     CONFIG_HSI_ARM_ANGLE_TENTHS / 10.0, reg.arm.side > 0 ? "right" : "left")
+                                     optics->arm_deg, reg.arm.side > 0 ? "right" : "left")
                           : snprintf(place, sizeof(place), " No arm angle found.");
     const double off = (c0 + c1) / 2 - ww / 2.0;
     if (fabs(off) > 0.1 * ww) {

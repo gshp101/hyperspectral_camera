@@ -541,6 +541,36 @@ header records which calibration it was taken with.
 Calibration shots taken on the scanner itself, from the **Calibration** box on the page. Results go
 into `hsi/calibration.json` (created if the card has none) and are used by every scan after.
 
+**Lenses and grating.** The top of the box shows what the calibration is using: the focal lengths of
+the objective, collimator and camera lens, the grating's lines per mm and tilt, and the angle of the
+telescope arm. Until they are set there, the menuconfig values count (6, 12 and 16 mm, 300 lines/mm at
+10 degrees, arm 9.8 degrees). They are kept in `calibration.json`, and every shot records the ones
+it was taken with. After swapping a part, type its new number and press **Use these**. What was
+measured before is then converted:
+
+| | follows | what changes |
+|---|---|---|
+| Registration | the three lenses, arm angle | the field around the slit; the slit line stays where it is |
+| Slit | camera lens | its distance from the middle of the frame |
+| Smile | camera lens, grating | how strong it is and how it stretches over the rows |
+| Wavelength | camera lens, grating | nm per column and the wavelength in the middle |
+| Resolution (nm) | collimator, grating | the width of a line in the last lamp scan |
+
+The conversion takes every part to sit exactly where the design has it, so it is an estimate: focus,
+then take the shots again when you can. The page says which results are converted ones. The file keeps
+what was measured, so going back to the old numbers gives the old calibration back. If no part was
+swapped and only the numbers were wrong, tick the box: the shots taken under the wrong numbers are kept
+as measured, and only the slit line of the angled arm, which is worked out from the camera lens and
+the arm angle, is worked out again.
+
+The page also shows the spectrum to expect from the design (see
+[First-order design equations](#first-order-design-equations)). The width of the slit is not needed
+anywhere: the lamp scan measures the resolution from the lamp's lines.
+
+API: `POST /api/calibration/optics?objective=6&collimator=12&camera=16&lines=300&tilt=10&arm=9.8`
+(what is left out stays; `&relabel=1` for the tick box). Scan headers record `"optics"`, and
+`"adjusted": true` on what was converted.
+
 1. **Registration** (slit and grating out). Point at a flat, well lit, detailed scene (a
    poster or newspaper) at your usual scanning distance, since the two cameras sit side by
    side and the match is exact only at the distance it was taken. Press **Take registration
@@ -574,8 +604,8 @@ into `hsi/calibration.json` (created if the card has none) and are used by every
    **Angled telescope arm.** In the printed spectrograph the telescope arm is turned 9.8 degrees
    from the camera, the grating's diffraction angle. With the grating out the light goes straight
    on, so the camera looks past the slit, which falls about 2.8 mm off the middle of the sensor
-   and outside the frame. The shot works out from the arm angle and the 16 mm lens (menuconfig:
-   Hyperspectral camera) where the slit falls on the webcam once the grating is back. Of left,
+   and outside the frame. The shot works out from the arm angle and the camera lens (both set under
+   **Lenses and grating**) where the slit falls on the webcam once the grating is back. Of left,
    right and no angle it takes the one that puts the slit nearest the middle of the webcam
    picture, so the webcam has to point along the telescope, within about 10 degrees. Webcam lens
    distortion is not corrected and can move the line a few pixels. If the lenses light only part
@@ -614,8 +644,9 @@ into `hsi/calibration.json` (created if the card has none) and are used by every
    exact wavelength; a pair too close to split is matched at its mean. A quadratic (straight
    line with fewer than four lines) is then fitted from raw column to wavelength, weighting
    the mercury lines most. At least two mercury lines must match. The search starts from the
-   Pi's wavelength list in `calibration.json` (or the previous fit) but finds the lines even
-   if that is 80 nm or 30% off. With a sweep of 0 the motor stays still and 16 frames are
+   previous fit, or for the printed spectrograph from the spectrum its grating and camera lens should
+   give (otherwise from the Pi's wavelength list in `calibration.json`), and finds the lines even
+   if that is 80 nm or 30% off. So the grating and the camera lens have to be set about right. With a sweep of 0 the motor stays still and 16 frames are
    added: point the slit straight at the lamp. Automatic exposure starts at 20 ms and halves
    whenever a frame saturates; saturated rows are left out. **Cancel** stops the scan.
    The result is the wavelength of every raw column for smile-corrected rows. The lines run
@@ -663,7 +694,95 @@ wavelength scans: a tri-phosphor lamp in a few frames of a daylight scene (with 
 colours, noise and a saturated frame), sharper lines, a starting guess 35 nm and 15% off, a
 mercury-only lamp, and a scan without a lamp that must be refused. `test_orientation` takes a
 simulated 1280x800 camera mounted in all 8 ways through the registration, the turning of its
-packed frames and the check afterwards, and registers on repeating bookshelves.
+packed frames and the check afterwards, and registers on repeating bookshelves. `test_optics` converts simulated calibrations to other lenses and
+gratings and compares them with the exact answer.
+
+## First-order design equations
+
+Thin lenses, each centred on its axis, and the grating equation: design targets, without aberrations
+or vignetting. The **Lenses and grating** settings use the same equations, apart from the slit width,
+which the calibration does not need.
+
+| Symbol | Meaning | Now |
+|---|---|---|
+| $f_1, f_2, f_3$ | objective, collimator, camera lens | 6, 12, 16 mm |
+| $w$ | slit width | 20 µm |
+| $G$ | grating lines per mm | 300 |
+| $\alpha$ | grating tilt: angle of the light coming in, from the grating's normal | 10° |
+| $\delta$ | arm angle between telescope and camera | 9.8° |
+| $\beta$ | angle of the light leaving, from the normal; $\beta_0 = \alpha + \delta$ on the camera's axis | $\beta_0$ = 19.8° |
+| $p$ | pixel size (OV9281) | 3 µm |
+| $n_x, n_y$ | pixels along the spectrum and along the slit (camera on its side) | 800, 1280 |
+| $\theta_s$ | motor step (1.8° / 16) | 0.1125° |
+| $N$ | f-number of the objective | not measured |
+
+**Wavelength on the sensor** (first order). The grating sends wavelength $\lambda$ to angle $\beta$, and the
+camera lens puts it at $x$ from the middle of the frame:
+
+```math
+\sin\beta - \sin\alpha = G\,\lambda \qquad x = f_3 \tan(\beta - \beta_0) \qquad \lambda_0 = \frac{\sin(\alpha+\delta) - \sin\alpha}{G}
+```
+
+**Dispersion**, in nm per pixel. Only the grating and the camera lens count:
+
+```math
+\frac{d\lambda}{dx}\,p = \frac{p\,\cos\beta_0}{G\,f_3}
+```
+
+**Spectral resolution** set by the slit, and the width of the slit's image. The resolution depends on the
+slit and the collimator, not on the camera lens, which only sets how many pixels the line covers:
+
+```math
+\Delta\lambda = \frac{w\,\cos\alpha}{G\,f_2} \qquad w' = w\,\frac{f_3}{f_2}\,\frac{\cos\alpha}{\cos\beta_0}
+```
+
+**Along the slit**: the length of slit the sensor sees, the field of view, and the angle of one row:
+
+```math
+h = n_y\,p\,\frac{f_2}{f_3} \qquad \mathrm{FOV} = 2\arctan\frac{h}{2 f_1} \qquad \theta_{row} \approx \frac{p\,f_2}{f_1 f_3}
+```
+
+**Across the slit** (the scan direction): the width of the slit in the scene, and motor steps per slit width.
+About 2 or more samples the scene fully:
+
+```math
+\theta_w \approx \frac{w}{f_1} \qquad s = \frac{\theta_w}{\theta_s}
+```
+
+**Beam and light.** The beam after the collimator has to fit through the grating and the camera lens:
+
+```math
+D = \frac{f_2}{N} \qquad \text{signal per pixel on a broadband scene} \propto w
+```
+
+**Second order** of $\lambda$ lands on the first order of $2\lambda$, so a band is clean as long as its red end is
+below twice the shortest wavelength that gets through the lenses.
+
+Worked out for the present parts, and with a 25 mm collimator:
+
+| | 6 / 12 / 16 mm, 20 µm slit | 6 / 25 / 16 mm, 20 µm slit |
+|---|---|---|
+| Wavelength in the middle $\lambda_0$ | 550 nm | 550 nm |
+| Dispersion | 0.588 nm per pixel | 0.588 nm per pixel |
+| Spectrum across 800 pixels | 313 to 781 nm | 313 to 781 nm |
+| Slit-limited resolution $\Delta\lambda$ | 5.5 nm | 2.6 nm |
+| Slit image $w'$ | 27.9 µm = 9.3 pixels | 13.4 µm = 4.5 pixels |
+| Slit length seen $h$ | 2.9 mm | 6.0 mm |
+| Field along the slit | 27° | 53° |
+| One row | 0.021° | 0.045° |
+| Slit width in the scene $\theta_w$ | 0.19° | 0.19° |
+| Motor steps per slit width $s$ | 1.7 | 1.7 |
+
+- The 20 µm slit still covers several pixels, so the pixels do not limit the resolution. Neighbouring
+  columns can be added up to win back signal without losing much resolution.
+- It passes 40% of the light of a 50 µm slit, so exposures are about 2.5 times longer.
+- 1.7 steps per slit width is just under 2. The motor step is fixed at 1/16, so only a wider slit or a
+  shorter objective raises it. In practice the loss is small.
+- The field is what the sensor could see; the lenses may leave its ends dark, more so at 53°.
+- The red end, 781 nm, is clean of second order if nothing below 390 nm gets through.
+
+These follow the printed parts (`stl/src/common.scad`), where the light leaves the grating at 19.8° from its
+normal.
 
 ## Using it
 

@@ -163,6 +163,13 @@ def main():
     print('webcam line: %s; smile correction: %s' % (
         'registered to the window rows' if line == 'registered' else 'centre column',
         'applied' if h.get('smile', {}).get('applied') else 'not applied'))
+    o = h.get('optics')
+    if o:
+        est = [k for k in ('registration', 'smile', 'wavelength') if h.get(k, {}).get('adjusted')]
+        print('optics: objective %g mm, collimator %g mm, camera %g mm, grating %g lines/mm at %g deg, arm %g deg%s' % (
+            o['objective_mm'], o['collimator_mm'], o['camera_mm'], o['grating_lines_per_mm'], o['grating_tilt_deg'],
+            o['arm_angle_deg'],
+            '; estimated from a calibration with other optics: ' + ', '.join(est) if est else ''))
     wl = scan.wavelengths()
     if wl is not None:
         print('wavelength: %.1f to %.1f nm across the window (%s)%s' % (

@@ -121,6 +121,33 @@ typedef struct {
 int cm_arm_line(const cm_reg_result_t *reg, double raw_w, double raw_h, double webcam_w, double webcam_h, double arm_deg,
                 double lens_px, cm_arm_line_t *out);
 
+// ---- Lenses and grating ----
+
+// Focal lengths in mm. The objective images the scene on the slit, the collimator sends the slit's
+// light to the grating as a parallel beam, the camera lens images the spectrum on the sensor.
+typedef struct {
+    double objective, collimator, camera;
+    double lines_per_mm;      // the grating's
+    double tilt_deg;          // grating to the telescope arm
+    double arm_deg;           // telescope arm to the camera's axis: how far the grating bends the light
+                              // that lands in the middle of the frame. 0: straight, no design to go by
+} cm_optics_t;
+
+// These turn a calibration measured with one set of optics into what it should be with another,
+// everything else unchanged and every lens centred on its axis. A real swap also moves things a
+// little, so the result is an estimate until the shot is taken again. pixel_mm: raw pixel size.
+
+// Registration: warp, the part of the frame it holds for (becomes the whole frame), the arm line
+// and the scale. The slit stays where it is on the webcam; the field around it changes size.
+// Returns 0, or -1 (nothing changed) if the registration gives no usable map.
+int cm_registration_relens(cm_warp_t *warp, double matched[4], cm_arm_line_t *arm, double *scale, double raw_w,
+                           double raw_h, double webcam_w, double webcam_h, double pixel_mm, const cm_optics_t *from,
+                           const cm_optics_t *to);
+
+// Wavelength (first order, nm) that lands dx_mm from the middle of the sensor, away from the side
+// the slit is on.
+double cm_grating_nm(const cm_optics_t *o, double dx_mm);
+
 // ---- Slit position (optional shot: slit in, grating out) ----
 
 // Finds the bright vertical slit line on a picam luminance image. Writes the raw column of
@@ -156,6 +183,9 @@ typedef struct {
 int cm_smile_measure(const uint16_t *raw, int stride, int ncols, int nrows, int x_first, int y_first, int block_rows,
                      int max_shift_px, int degree, cm_smile_t *out);
 double cm_smile_shift(const cm_smile_t *s, double y);
+// The smile with other optics (see cm_registration_relens). It is set by the angles after the grating:
+// the camera lens turns them into pixels, and the grating's bend sets how strong it is.
+void cm_smile_relens(cm_smile_t *s, double raw_h, const cm_optics_t *from, const cm_optics_t *to);
 
 // ---- Wavelength (fluorescent lamp) ----
 
@@ -195,6 +225,11 @@ typedef struct {
 } cm_wl_t;
 
 double cm_wl_nm(const cm_wl_t *w, double x);
+// The wavelength map with other optics (see cm_registration_relens). The camera lens spreads the
+// spectrum out from the middle of the frame, the grating sets which wavelength goes to which angle,
+// and the collimator only changes the resolution. The matched lines and the peaks stay as measured.
+// Returns 0, or -1 (nothing changed) if that light would not leave the grating.
+int cm_wl_relens(cm_wl_t *w, double raw_w, const cm_optics_t *from, const cm_optics_t *to);
 
 // One frame of the calibration scan. raw is a strip of the frame as for cm_smile_measure (x_first
 // and y_first even). Each row is first shifted back by its smile (smile may be NULL), keeping

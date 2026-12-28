@@ -275,7 +275,7 @@ static void scan_task(void *arg)
         cal[k++] = (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20) ? ' ' : *c;
     }
     cal[k] = 0;
-    const size_t hdr_size = 2048;
+    const size_t hdr_size = 3072;
     hdr = malloc(hdr_size);
     if (!hdr) {
         set_error("out of memory");
@@ -286,16 +286,20 @@ static void scan_task(void *arg)
                       "\"sensor\":\"%s\",\"raw_width\":%u,\"raw_height\":%u,\"orientation\":%d,\"bayer\":\"%s\",\"mono\":%s,"
                       "\"sensor_bits\":%u,\"black_level\":%d,"
                       "\"window\":{\"ul\":[%u,%u],\"lr\":[%u,%u]},\"webcam\":[%u,%u],"
-                      "\"deg_per_step\":%.5f,\"time\":\"%s\",\"calibration\":\"%s\",\"comment\":\"%s\"",
+                      "\"deg_per_step\":%.5f,\"time\":\"%s\",\"calibration\":\"%s\",\"comment\":\"%s\","
+                      "\"optics\":{\"objective_mm\":%g,\"collimator_mm\":%g,\"camera_mm\":%g,\"grating_lines_per_mm\":%g,"
+                      "\"grating_tilt_deg\":%g,\"arm_angle_deg\":%g}",
                       p->angle_deg, (unsigned long)fr.exposure_us, p->analog_gain, fr.sensor, fr.width, fr.height,
                       cm_orient_code(fr.orient), fr.bayer, fr.mono ? "true" : "false", fr.bits, HSI_BLACK_LEVEL,
-                      x0, y0, x1, y1, wc_w, wc_h, stepper_deg_per_step(), ts, cal, comment);
+                      x0, y0, x1, y1, wc_w, wc_h, stepper_deg_per_step(), ts, cal, comment,
+                      calib->optics.objective, calib->optics.collimator, calib->optics.camera,
+                      calib->optics.lines_per_mm, calib->optics.tilt_deg, calib->optics.arm_deg);
     if (use_reg) {
         hl += snprintf(hdr + hl, hdr_size - hl,
-                       ",\"line\":\"registered\",\"registration\":{\"time\":\"%s\",\"ncc\":%.3f,\"arm_side\":%d,"
+                       ",\"line\":\"registered\",\"registration\":{\"time\":\"%s\",\"adjusted\":%s,\"ncc\":%.3f,\"arm_side\":%d,"
                        "\"slit\":{\"x\":%.2f,\"cy\":%.1f,\"dxdy\":%.5f,\"measured\":%s},"
                        "\"first_row\":[%.2f,%.2f],\"last_row\":[%.2f,%.2f]}",
-                       reg->time, reg->ncc, reg->arm.side, calib->slit.x, calib->slit.cy, calib->slit.dxdy,
+                       reg->time, reg->adjusted ? "true" : "false", reg->ncc, reg->arm.side, calib->slit.x, calib->slit.cy, calib->slit.dxdy,
                        calib->slit.measured ? "true" : "false", pts[0], pts[wh], pts[wh - 1], pts[2 * wh - 1]);
     } else {
         hl += snprintf(hdr + hl, hdr_size - hl, ",\"line\":\"centre_column\"");
@@ -303,9 +307,9 @@ static void scan_task(void *arg)
     if (use_smile) {
         const cal_smile_t *sm = &calib->smile;
         hl += snprintf(hdr + hl, hdr_size - hl,
-                       ",\"smile\":{\"applied\":true,\"step_px\":%d,\"time\":\"%s\",\"degree\":%d,\"yc\":%.2f,\"ys\":%.2f,"
+                       ",\"smile\":{\"applied\":true,\"step_px\":%d,\"time\":\"%s\",\"adjusted\":%s,\"degree\":%d,\"yc\":%.2f,\"ys\":%.2f,"
                        "\"y_ref\":%.2f,\"coeffs\":[",
-                       sp.cfa, sm->time, sm->fit.degree, sm->fit.yc, sm->fit.ys, sm->fit.y_ref);
+                       sp.cfa, sm->time, sm->adjusted ? "true" : "false", sm->fit.degree, sm->fit.yc, sm->fit.ys, sm->fit.y_ref);
         for (int k = 0; k <= sm->fit.degree; k++) {
             hl += snprintf(hdr + hl, hdr_size - hl, "%s%.6g", k ? "," : "", sm->fit.c[k]);
         }
@@ -317,9 +321,9 @@ static void scan_task(void *arg)
     if (wl->valid) {
         // Valid for smile-corrected rows; "rows_match" says whether this scan's rows are.
         hl += snprintf(hdr + hl, hdr_size - hl,
-                       ",\"wavelength\":{\"time\":\"%s\",\"degree\":%d,\"xc\":%.3f,\"xs\":%.3f,\"rms_nm\":%.3f,"
+                       ",\"wavelength\":{\"time\":\"%s\",\"adjusted\":%s,\"degree\":%d,\"xc\":%.3f,\"xs\":%.3f,\"rms_nm\":%.3f,"
                        "\"rows_match\":%s,\"coeffs\":[",
-                       wl->time, wl->fit.degree, wl->fit.xc, wl->fit.xs, wl->fit.rms_nm,
+                       wl->time, wl->adjusted ? "true" : "false", wl->fit.degree, wl->fit.xc, wl->fit.xs, wl->fit.rms_nm,
                        use_smile == wl->smile_applied ? "true" : "false");
         for (int k = 0; k <= wl->fit.degree; k++) {
             hl += snprintf(hdr + hl, hdr_size - hl, "%s%.9g", k ? "," : "", wl->fit.c[k]);

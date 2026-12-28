@@ -315,6 +315,14 @@ static void load_registration(const cJSON *o)
         r->arm.cy = get_num(arm, "cy", s_cal.raw_h / 2.0);
         r->arm.side = (int)get_num(arm, "side", 0);
     }
+    const cJSON *at = cJSON_GetObjectItemCaseSensitive(o, "slit_at");
+    double p[2];
+    if (get_nums(at, "point", p, 2) == 2) {
+        r->slit_at.how = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(at, "by_hand")) ? CAL_SLIT_HAND : CAL_SLIT_LAMP;
+        r->slit_at.col = p[0];
+        r->slit_at.row = p[1];
+        get_str(at, "time", r->slit_at.time, sizeof(r->slit_at.time));
+    }
     r->exposure_us = get_num(o, "exposure_us", 0);
     get_str(o, "time", r->time, sizeof(r->time));
     r->optics = section_optics(o);
@@ -810,6 +818,43 @@ esp_err_t calibration_save_registration(const cal_registration_t *r)
     return err;
 }
 
+esp_err_t calibration_save_slit_at(cal_slit_how_t how, double col, double row)
+{
+    const cal_registration_t *r = &s_cal.reg;
+    if (!r->valid) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    cal_slit_at_t at = {.how = how};
+    if (how != CAL_SLIT_CALCULATED) {
+        if (!in_range(col, 0, r->webcam_w - 1) || !in_range(row, 0, r->webcam_h - 1)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        at.col = col;
+        at.row = row;
+        time_t now = time(NULL);
+        strftime(at.time, sizeof(at.time), "%Y-%m-%dT%H:%M:%S", localtime(&now));
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    cJSON *o = cJSON_GetObjectItemCaseSensitive(s_json, "registration");
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    if (cJSON_IsObject(o)) {
+        cJSON_DeleteItemFromObjectCaseSensitive(o, "slit_at");
+        if (how != CAL_SLIT_CALCULATED) {
+            cJSON *a = cJSON_CreateObject();
+            cJSON_AddStringToObject(a, "about", "webcam (col,row) that the slit was seen to be on; the slit line is moved "
+                                                "sideways to go through it");
+            cJSON_AddItemToObject(a, "point", doubles((const double[]){col, row}, 2));
+            cJSON_AddBoolToObject(a, "by_hand", how == CAL_SLIT_HAND);
+            cJSON_AddStringToObject(a, "time", at.time);
+            cJSON_AddItemToObject(o, "slit_at", a);
+        }
+        s_cal.reg.slit_at = at;
+        err = save_locked();
+    }
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
 esp_err_t calibration_save_window(int x0, int y0, int x1, int y1)
 {
     if ((x0 | y0 | x1 | y1) & 1 || x0 < 0 || y0 < 0 || x1 <= x0 || y1 <= y0 || x1 > s_cal.raw_w || y1 > s_cal.raw_h) {
@@ -1074,18 +1119,40 @@ double calibration_slit_x(double y)
     return s_cal.slit.x + s_cal.slit.dxdy * (y - s_cal.slit.cy);
 }
 
+// The slit line as calculated from the registration.
+static void slit_line(double y, double *col, double *row)
+{
+    const cm_arm_line_t *a = &s_cal.reg.arm;
+    if (a->side) {
+        *col = a->col[0] + a->col[1] * (y - a->cy);
+        *row = a->row[0] + a->row[1] * (y - a->cy);
+        return;
+    }
+    cm_warp_apply(&s_cal.reg.warp, calibration_slit_x(y), y, col, row);
+}
+
+double calibration_slit_shift(void)
+{
+    const cal_slit_at_t *at = &s_cal.reg.slit_at;
+    double c0, r0, c1, r1;
+    if (!s_cal.reg.valid || at->how == CAL_SLIT_CALCULATED) {
+        return 0;
+    }
+    slit_line(0, &c0, &r0);
+    slit_line(s_cal.raw_h - 1, &c1, &r1);
+    if (fabs(r1 - r0) < 1) {
+        return 0;
+    }
+    return at->col - (c0 + (c1 - c0) * (at->row - r0) / (r1 - r0));
+}
+
 bool calibration_webcam_point(double y, double *col, double *row)
 {
     if (!s_cal.reg.valid) {
         return false;
     }
-    const cm_arm_line_t *a = &s_cal.reg.arm;
-    if (a->side) {
-        *col = a->col[0] + a->col[1] * (y - a->cy);
-        *row = a->row[0] + a->row[1] * (y - a->cy);
-        return true;
-    }
-    cm_warp_apply(&s_cal.reg.warp, calibration_slit_x(y), y, col, row);
+    slit_line(y, col, row);
+    *col += calibration_slit_shift();
     return true;
 }
 

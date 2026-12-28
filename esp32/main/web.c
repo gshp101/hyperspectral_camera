@@ -774,9 +774,12 @@ static esp_err_t calibration_get_handler(httpd_req_t *req)
     if (r->valid) {
         n += snprintf(body + n, size - n,
                       ",\"registration\":{\"time\":\"%s\",\"ncc\":%.3f,\"overlap\":%.2f,\"scale\":%.4f,"
-                      "\"rotation_deg\":%.2f,\"mirrored\":%s,\"arm_side\":%d,\"webcam_size\":[%u,%u]",
+                      "\"rotation_deg\":%.2f,\"mirrored\":%s,\"arm_side\":%d,\"webcam_size\":[%u,%u],"
+                      "\"slit_how\":\"%s\",\"slit_shift\":%.1f,\"slit_time\":\"%s\"",
                       r->time, r->ncc, r->overlap, r->scale, r->rotation_deg, r->mirrored ? "true" : "false",
-                      r->arm.side, r->webcam_w, r->webcam_h);
+                      r->arm.side, r->webcam_w, r->webcam_h,
+                      r->slit_at.how == CAL_SLIT_LAMP ? "lamp" : r->slit_at.how == CAL_SLIT_HAND ? "hand" : "calculated",
+                      calibration_slit_shift(), r->slit_at.time);
         n += made_with(body + n, size - n, &r->optics, r->adjusted);
         n += snprintf(body + n, size - n, ",\"slit_line\":[");
         // Where the slit falls on the viewfinder: 9 points from the top to the bottom window row.
@@ -959,6 +962,31 @@ static bool query_number(httpd_req_t *req, const char *key, double *out)
     }
     *out = strtod(v, &end);
     return end != v && *end == 0;
+}
+
+// POST /api/calibrate/slit_line?col=401&row=220 : a webcam pixel that the slit is on; the slit line is
+// moved sideways to go through it. Without col and row: back to the calculated line.
+static esp_err_t calibrate_slit_line_post(httpd_req_t *req)
+{
+    double col = 0, row = 0;
+    const bool c = query_number(req, "col", &col), r = query_number(req, "row", &row);
+    if (c != r) {
+        return send_json(req, "400 Bad Request", "{\"error\":\"col and row must be numbers\"}");
+    }
+    if (scan_running() || calsteps_busy()) {
+        return send_json(req, "409 Conflict", "{\"error\":\"a scan or calibration shot is running\"}");
+    }
+    const esp_err_t err = calibration_save_slit_at(c ? CAL_SLIT_HAND : CAL_SLIT_CALCULATED, col, row);
+    if (err == ESP_ERR_INVALID_STATE) {
+        return send_json(req, "409 Conflict", "{\"error\":\"take the registration snapshot first\"}");
+    }
+    if (err == ESP_ERR_INVALID_ARG) {
+        return send_json(req, "400 Bad Request", "{\"error\":\"that point is outside the webcam picture\"}");
+    }
+    if (err != ESP_OK) {
+        return send_json(req, "500 Internal Server Error", "{\"error\":\"could not save calibration.json\"}");
+    }
+    return calibration_get_handler(req);
 }
 
 // POST /api/calibration/optics?objective=6&collimator=12&camera=16&lines=300&tilt=10&arm=9.8[&relabel=1]
@@ -1174,6 +1202,7 @@ esp_err_t web_start(void)
         {.uri = "/api/calibrate/status", .method = HTTP_GET, .handler = calibrate_status_get},
         {.uri = "/api/calibrate/clear", .method = HTTP_POST, .handler = calibrate_clear_post},
         {.uri = "/api/calibrate/cancel", .method = HTTP_POST, .handler = calibrate_cancel_post},
+        {.uri = "/api/calibrate/slit_line", .method = HTTP_POST, .handler = calibrate_slit_line_post},
         {.uri = "/api/calibrate/slit", .method = HTTP_POST, .handler = calibrate_slit_post},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {

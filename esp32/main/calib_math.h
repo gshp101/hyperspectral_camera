@@ -155,6 +155,17 @@ double cm_grating_nm(const cm_optics_t *o, double dx_mm);
 int cm_find_slit(const cm_img_t *picam, double cy, double *x_at_cy, double *dxdy, double *contrast, char *error,
                  int error_len);
 
+// Where the slit is on the webcam image, from a sweep of the scanner past a lamp with the slit in. The
+// lamp crosses the webcam image and lights the slit just once, when it is on the slit: so the slit is
+// at the place on the webcam that brightens and dims in step with the light through the slit.
+// web: nf small grey webcam images of gw x gh, one after another. sig: the light through one height
+// of the slit in each of the nf frames. Only rows row_lo..row_hi - 1 of the small images are looked
+// at, and columns col_lo..col_hi - 1. The lamp must be the brightest thing there.
+// *col: the slit there, in small image pixels. *match: how closely it goes in step, 0 to 1.
+// Returns 0, or -1 with the reason in error.
+int cm_slit_from_sweep(const uint8_t *web, int gw, int gh, int nf, const float *sig, int row_lo, int row_hi, int col_lo,
+                       int col_hi, double *col, double *match, char *error, int errlen);
+
 // ---- Smile ----
 
 #define CM_SMILE_MAX_DEGREE 4

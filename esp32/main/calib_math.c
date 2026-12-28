@@ -1822,6 +1822,141 @@ done:
     return rc;
 }
 
+#define SWEEP_MIN_SNR 8        // peak of the light through the slit over its noise
+#define SWEEP_MIN_MATCH 0.4    // a lamp that saturates the webcam looks wider there, which lowers it
+#define SWEEP_RIVAL 0.8        // another place this close to the best: no telling which
+
+int cm_slit_from_sweep(const uint8_t *web, int gw, int gh, int nf, const float *sig, int row_lo, int row_hi, int col_lo,
+                       int col_hi, double *col, double *match, char *error, int errlen)
+{
+    int rc = -1;
+    float *t = CM_ALLOC((size_t)(nf > 0 ? nf : 1) * sizeof(float)), *best = calloc(gw, sizeof(float));
+    float *best_r = calloc(gw, sizeof(float));
+    float light[256];
+    row_lo = row_lo < 0 ? 0 : row_lo;
+    row_hi = row_hi > gh ? gh : row_hi;
+    col_lo = col_lo < 0 ? 0 : col_lo;
+    col_hi = col_hi > gw ? gw : col_hi;
+    *match = 0;
+    if (!t || !best || !best_r) {
+        set_err(error, errlen, "out of memory");
+        goto done;
+    }
+    if (nf < 20) {
+        set_err(error, errlen, "the sweep is too short");
+        goto done;
+    }
+    if (row_lo >= row_hi || col_lo >= col_hi) {
+        set_err(error, errlen, "the slit line is outside the webcam picture");
+        goto done;
+    }
+    memcpy(t, sig, nf * sizeof(float));
+    const float base = median(t, nf);
+    float top = -FLT_MAX;
+    for (int i = 0; i < nf; i++) {
+        t[i] = i ? fabsf(sig[i] - sig[i - 1]) : 0;
+        top = sig[i] > top ? sig[i] : top;
+    }
+    top -= base;
+    if (top <= 0 || top < SWEEP_MIN_SNR * median(t, nf)) {
+        set_err(error, errlen, "too little of the lamp's light came through the slit");
+        goto done;
+    }
+    // The square root brings the lamp's soft edges closer to how the webcam shows them.
+    double mt = 0, vt = 0;
+    for (int i = 0; i < nf; i++) {
+        t[i] = sqrtf(sig[i] > base ? (sig[i] - base) / top : 0);
+        mt += t[i];
+    }
+    mt /= nf;
+    for (int i = 0; i < nf; i++) {
+        t[i] -= (float)mt;
+        vt += (double)t[i] * t[i];
+    }
+    // While the lamp is on the slit, everything else in view is at some place too, and that place also
+    // brightens in step. The lamp is told apart by being the brightest: the fourth power sets what
+    // saturates the webcam well above a white wall.
+    for (int i = 0; i < 256; i++) {
+        light[i] = powf(i / 255.0f, 4);
+    }
+    int bx = col_lo, by = row_lo;
+    for (int x = col_lo; x < col_hi; x++) {
+        for (int y = row_lo; y < row_hi; y++) {
+            const uint8_t *p = web + (size_t)y * gw + x;
+            float s = 0, ss = 0, st = 0;
+            for (int i = 0; i < nf; i++, p += (size_t)gw * gh) {
+                const float v = light[*p];
+                s += v;
+                ss += v * v;
+                st += t[i] * v;
+            }
+            const float rise = st / (float)vt;   // how much it brightens with the light through the slit
+            if (rise > best[x]) {
+                const float v = ss - s * s / nf;
+                best[x] = rise;
+                best_r[x] = v > 1e-6f ? st / sqrtf(v * (float)vt) : 0;
+                if (rise > best[bx]) {
+                    bx = x;
+                    by = y;
+                }
+            }
+        }
+    }
+    *match = best_r[bx];
+    if (best[bx] <= 0 || best_r[bx] < SWEEP_MIN_MATCH) {
+        set_err(error, errlen, "nothing in the webcam picture brightened in step with the light through the slit");
+        goto done;
+    }
+    // The lamp covers the slit's place for a while, so the match has a flat top: take its middle.
+    const float edge = 0.9f * best[bx];
+    int x0 = bx, x1 = bx;
+    while (x0 > col_lo && best[x0 - 1] >= edge) {
+        x0--;
+    }
+    while (x1 < col_hi - 1 && best[x1 + 1] >= edge) {
+        x1++;
+    }
+    if (x0 == col_lo || x1 == col_hi - 1) {
+        set_err(error, errlen, "the best place is at the edge of where the slit can be");
+        goto done;
+    }
+    // Only if the lamp went right across that place is its middle the middle.
+    const uint8_t *p = web + (size_t)by * gw + bx;
+    float hi = 0;
+    for (int i = 0; i < nf; i++) {
+        hi = fmaxf(hi, light[p[(size_t)i * gw * gh]]);
+    }
+    if (light[p[0]] > 0.5f * hi || light[p[(size_t)(nf - 1) * gw * gh]] > 0.5f * hi || sig[0] - base > 0.5f * top ||
+        sig[nf - 1] - base > 0.5f * top) {
+        set_err(error, errlen, "the sweep did not go right past the lamp");
+        goto done;
+    }
+    if (x1 - x0 > gw / 5) {
+        set_err(error, errlen, "the lamp looks too wide on the webcam");
+        goto done;
+    }
+    const int away = gw / 16;
+    for (int x = col_lo; x < col_hi; x++) {
+        if ((x < x0 - away || x > x1 + away) && best[x] > SWEEP_RIVAL * best[bx]) {
+            set_err(error, errlen, "something else as bright as the lamp is in view");
+            goto done;
+        }
+    }
+    double sw = 0, sx = 0;
+    for (int x = x0; x <= x1; x++) {
+        const double w = best[x] - edge + 0.01 * best[bx];
+        sw += w;
+        sx += w * x;
+    }
+    *col = sx / sw;
+    rc = 0;
+done:
+    free(t);
+    free(best);
+    free(best_r);
+    return rc;
+}
+
 // ---- Smile ----
 
 // Smoothed central difference, zero mean: emphasises absorption lines and edges.

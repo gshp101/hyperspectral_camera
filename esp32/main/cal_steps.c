@@ -32,6 +32,11 @@ static const char *TAG = "cal_steps";
 #define WL_START_EXPOSURE 20000  // automatic exposure: start here, halve on saturation
 #define WL_MAX_ANGLE 90.0f
 #define STEP_PERIOD_MS 10
+// Finding the slit on the webcam during the wavelength sweep (cm_slit_from_sweep).
+#define SWEEP_CELL_W 4           // webcam pixels averaged into one of the small images kept
+#define SWEEP_CELL_H 8
+#define SWEEP_MAX_FRAMES 400     // of them; a longer sweep keeps every second one, and so on
+#define SWEEP_BLOCK 32           // raw rows added up as one height of the slit
 
 static calsteps_status_t s_st;
 static TaskHandle_t s_task;
@@ -546,6 +551,146 @@ static void save_wl_csv(const float *spec, int nc, int x0, const cm_wl_t *fit, b
     fclose(f);
 }
 
+typedef struct {
+    uint8_t *web;                // nf small webcam images
+    float *sig;                  // nf rows of nb: light through each height of the slit
+    int gw, gh, nb, nf, every;
+    uint32_t seq;
+    bool on;
+    char why[64];                // when not on
+} sweep_t;
+
+static void sweep_begin(sweep_t *s, int nmax, int nr)
+{
+    memset(s, 0, sizeof(*s));
+    const cal_registration_t *reg = &calibration_get()->reg;
+    uint16_t w, h;
+    float fps;
+    uint32_t frames;
+    webcam_get_info(&w, &h, &fps, &frames);
+    if (!reg->valid) {
+        strlcpy(s->why, "there is no registration yet", sizeof(s->why));
+    } else if (!webcam_connected()) {
+        strlcpy(s->why, "no webcam connected", sizeof(s->why));
+    } else if (w != reg->webcam_w || h != reg->webcam_h) {
+        strlcpy(s->why, "the registration was made at another webcam size", sizeof(s->why));
+    } else {
+        s->gw = w / SWEEP_CELL_W;
+        s->gh = h / SWEEP_CELL_H;
+        s->nb = nr / SWEEP_BLOCK;
+        s->every = (nmax + SWEEP_MAX_FRAMES - 1) / SWEEP_MAX_FRAMES;
+        s->web = heap_caps_malloc((size_t)SWEEP_MAX_FRAMES * s->gw * s->gh, MALLOC_CAP_SPIRAM);
+        s->sig = heap_caps_malloc((size_t)SWEEP_MAX_FRAMES * (s->nb + 1) * sizeof(float), MALLOC_CAP_SPIRAM);
+        s->on = s->web && s->sig && s->nb >= 4;
+        if (!s->on) {
+            strlcpy(s->why, "out of memory", sizeof(s->why));
+        }
+    }
+}
+
+// Keeps what both cameras see at step n of the sweep. strip: nc x nr raw pixels; k: brings its
+// counts to one exposure.
+static void sweep_add(sweep_t *s, int n, const uint16_t *strip, int nc, float k)
+{
+    if (!s->on || n % s->every || s->nf >= SWEEP_MAX_FRAMES) {
+        return;
+    }
+    const uint8_t *rgb;
+    uint16_t w, h, stride;
+    if (webcam_decode(&s->seq, 1000, &rgb, &w, &h, &stride) != ESP_OK || w / SWEEP_CELL_W != s->gw || h / SWEEP_CELL_H != s->gh) {
+        s->on = false;
+        strlcpy(s->why, "the webcam stopped sending pictures", sizeof(s->why));
+        return;
+    }
+    uint8_t *o = s->web + (size_t)s->nf * s->gw * s->gh;
+    for (int j = 0; j < s->gh; j++) {
+        for (int i = 0; i < s->gw; i++) {
+            uint32_t sum = 0;
+            for (int y = 0; y < SWEEP_CELL_H; y++) {
+                const uint8_t *p = rgb + ((size_t)(j * SWEEP_CELL_H + y) * stride + i * SWEEP_CELL_W) * 3;
+                for (int x = 0; x < SWEEP_CELL_W; x++, p += 3) {
+                    sum += p[0] + 2 * p[1] + p[2];
+                }
+            }
+            *o++ = (uint8_t)(sum / (4 * SWEEP_CELL_W * SWEEP_CELL_H));
+        }
+    }
+    float *sig = s->sig + (size_t)s->nf * s->nb;
+    float lo1 = 1e30f, lo2 = 1e30f;
+    for (int b = 0; b < s->nb; b++) {
+        uint32_t sum = 0;
+        for (int r = b * SWEEP_BLOCK; r < (b + 1) * SWEEP_BLOCK; r += 2) {
+            const uint16_t *p = strip + (size_t)r * nc;
+            for (int c = 0; c < nc; c++) {
+                sum += p[c];
+            }
+        }
+        sig[b] = k * ((float)sum / (SWEEP_BLOCK / 2 * nc) - BLACK_LEVEL);
+        if (sig[b] < lo1) {
+            lo2 = lo1;
+            lo1 = sig[b];
+        } else if (sig[b] < lo2) {
+            lo2 = sig[b];
+        }
+    }
+    // Against the darkest height but one, so that what the whole frame does cancels out.
+    for (int b = 0; b < s->nb; b++) {
+        sig[b] -= lo2;
+    }
+    s->nf++;
+}
+
+// Finds the slit from the sweep and saves it. Writes what came of it to note.
+static void sweep_end(sweep_t *s, int y0, char *note, size_t len)
+{
+    char err[120];
+    strlcpy(err, s->why, sizeof(err));
+    float *t = s->on ? malloc((s->nf + 1) * sizeof(float)) : NULL;
+    if (s->on && !t) {
+        strlcpy(err, "out of memory", sizeof(err));
+    } else if (s->on) {
+        // The height that saw the lamp best.
+        int bb = 0;
+        float btop = -1;
+        for (int b = 0; b < s->nb; b++) {
+            float hi = -1e30f, lo = 1e30f;
+            for (int i = 0; i < s->nf; i++) {
+                const float v = s->sig[(size_t)i * s->nb + b];
+                hi = fmaxf(hi, v);
+                lo = fminf(lo, v);
+            }
+            if (hi - lo > btop) {
+                btop = hi - lo;
+                bb = b;
+            }
+        }
+        for (int i = 0; i < s->nf; i++) {
+            t[i] = s->sig[(size_t)i * s->nb + bb];
+        }
+        double c0, row, col, match = 0;
+        calibration_webcam_point(y0 + (bb + 0.5) * SWEEP_BLOCK, &c0, &row);
+        const int gc = (int)(c0 / SWEEP_CELL_W), gr = (int)(row / SWEEP_CELL_H), reach = s->gh / 5;   // the two cameras' heights agree roughly
+        const int rc = cm_slit_from_sweep(s->web, s->gw, s->gh, s->nf, t, gr - reach, gr + reach + 1,
+                                          gc - s->gw / 4, gc + s->gw / 4 + 1, &col, &match, err, sizeof(err));
+        ESP_LOGI(TAG, "slit from the sweep: rc %d, raw rows from %d, webcam col %.1f row %.0f, match %.2f, %d frames", rc,
+                 y0 + bb * SWEEP_BLOCK, rc ? 0 : (col + 0.5) * SWEEP_CELL_W - 0.5, row, match, s->nf);
+        if (rc == 0) {
+            col = (col + 0.5) * SWEEP_CELL_W - 0.5;
+            const esp_err_t e = calibration_save_slit_at(CAL_SLIT_LAMP, col, row);
+            if (e == ESP_OK) {
+                snprintf(note, len, " Slit line measured: at webcam column %.0f, %.0f px %s of where it was drawn.", col,
+                         fabs(col - c0), col >= c0 ? "right" : "left");
+                free(t);
+                return;
+            }
+            strlcpy(err, e == ESP_ERR_INVALID_ARG ? "the lamp is above or below the webcam picture" : "could not write calibration.json",
+                    sizeof(err));
+        }
+    }
+    free(t);
+    snprintf(note, len, " Slit line not measured: %s.", err);
+}
+
 static void do_wavelength(void)
 {
     const calibration_t *cal = calibration_get();
@@ -562,6 +707,8 @@ static void do_wavelength(void)
     float *work = NULL, *specs = NULL, *scores = NULL, *spec = NULL;
     cm_wl_t *fit = NULL;
     bool moved = false;
+    sweep_t sw = {0};
+    char slit_note[200] = "";
 
     if (sweep) {
         if (!stepper_is_calibrated()) {
@@ -590,6 +737,7 @@ static void do_wavelength(void)
     hsi_capture_params_t cp = {.exposure_us = s_req_exposure ? s_req_exposure : WL_START_EXPOSURE,
                                .analog_gain = 1.0f, .pattern = HSI_TEST_PATTERN_OFF};
     if (sweep) {
+        sweep_begin(&sw, nmax, nr);
         moved = true;
         if (stepper_rotate_to(half, STEP_PERIOD_MS) != STEPPER_OK) {
             fail("limit switch hit while moving to the start angle");
@@ -622,6 +770,7 @@ static void do_wavelength(void)
         for (int c = 0; c < nc; c++) {
             sp[c] *= k;
         }
+        sweep_add(&sw, n, strip, nc, k);
         scores[n] = sc;
         if (sc > best_score) {
             if (!best_raw) {
@@ -662,14 +811,17 @@ static void do_wavelength(void)
     if (best_fr.data) {
         save_raw("CAL_WL", &best_fr, "wavelength scan, the frame that saw the fluorescent lamp best");
     }
+    if (sweep) {
+        sweep_end(&sw, y0, slit_note, sizeof(slit_note));
+    }
     int used = cm_wl_combine(specs, scores, n, nc, spec);
     if (used == 0) {
         save_wl_csv(spec, nc, x0, NULL, false);
-        char msg[200];
+        char msg[400];
         snprintf(msg, sizeof(msg),
                  "no emission lines in any of %d frames (best score %.1f, 10 needed). Put a fluorescent lamp in "
-                 "the swept view, or raise the exposure.",
-                 n, best_score);
+                 "the swept view, or raise the exposure.%s",
+                 n, best_score, slit_note);
         fail(msg);
         goto end;
     }
@@ -681,7 +833,9 @@ static void do_wavelength(void)
              fit->npeaks, fit->nlines, fit->rms_nm);
     save_wl_csv(spec, nc, x0, fit, rc == 0);
     if (rc != 0) {
-        fail(fit->error);
+        char msg[400];
+        snprintf(msg, sizeof(msg), "%s.%s", fit->error, slit_note);
+        fail(msg);
         goto end;
     }
     cal_wavelength_t *w = calloc(1, sizeof(*w));
@@ -728,18 +882,20 @@ static void do_wavelength(void)
     for (int i = 0; i < fit->nlines; i++) {
         used_lines += fit->lines[i].weight > 0;
     }
-    char msg[640];
+    char msg[800];
     snprintf(msg, sizeof(msg),
              "Fitted %d lamp lines (%d mercury) from %d of %d frames, %.2f nm rms. Window %.1f-%.1f nm, %.3f nm per "
-             "column, resolution %.1f nm. The lines cover columns %.0f-%.0f; beyond them it is extrapolated.%s",
+             "column, resolution %.1f nm. The lines cover columns %.0f-%.0f; beyond them it is extrapolated.%s%s",
              used_lines, fit->hg_lines, used, n, fit->rms_nm, cm_wl_nm(fit, cal->win_x0), cm_wl_nm(fit, cal->win_x1 - 1),
-             fit->nm_per_px, fit->fwhm_nm, lo, hi, note);
+             fit->nm_per_px, fit->fwhm_nm, lo, hi, slit_note, note);
     strlcpy(s_st.message, msg, sizeof(s_st.message));
     s_st.state = CALSTATE_DONE;
 end:
     if (moved) {
         stepper_rotate_to(0, STEP_PERIOD_MS);
     }
+    free(sw.web);
+    free(sw.sig);
     free(strip);
     free(best_raw);
     free(work);

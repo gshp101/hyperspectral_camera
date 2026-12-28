@@ -563,7 +563,8 @@ swapped and only the numbers were wrong, tick the box: the shots taken under the
 as measured, and only the slit line of the angled arm, which is worked out from the camera lens and
 the arm angle, is worked out again.
 
-The page also shows the spectrum to expect from the design. The width of the slit is not needed
+The page also shows the spectrum to expect from the design (see
+[First-order design equations](#first-order-design-equations)). The width of the slit is not needed
 anywhere: the lamp scan measures the resolution from the lamp's lines.
 
 API: `POST /api/calibration/optics?objective=6&collimator=12&camera=16&lines=300&tilt=10&arm=9.8`
@@ -695,6 +696,93 @@ mercury-only lamp, and a scan without a lamp that must be refused. `test_orienta
 simulated 1280x800 camera mounted in all 8 ways through the registration, the turning of its
 packed frames and the check afterwards, and registers on repeating bookshelves. `test_optics` converts simulated calibrations to other lenses and
 gratings and compares them with the exact answer.
+
+## First-order design equations
+
+Thin lenses, each centred on its axis, and the grating equation: design targets, without aberrations
+or vignetting. The **Lenses and grating** settings use the same equations, apart from the slit width,
+which the calibration does not need.
+
+| Symbol | Meaning | Now |
+|---|---|---|
+| $f_1, f_2, f_3$ | objective, collimator, camera lens | 6, 12, 16 mm |
+| $w$ | slit width | 20 µm |
+| $G$ | grating lines per mm | 300 |
+| $\alpha$ | grating tilt: angle of the light coming in, from the grating's normal | 10° |
+| $\delta$ | arm angle between telescope and camera | 9.8° |
+| $\beta$ | angle of the light leaving, from the normal; $\beta_0 = \alpha + \delta$ on the camera's axis | $\beta_0$ = 19.8° |
+| $p$ | pixel size (OV9281) | 3 µm |
+| $n_x, n_y$ | pixels along the spectrum and along the slit (camera on its side) | 800, 1280 |
+| $\theta_s$ | motor step (1.8° / 16) | 0.1125° |
+| $N$ | f-number of the objective | not measured |
+
+**Wavelength on the sensor** (first order). The grating sends wavelength $\lambda$ to angle $\beta$, and the
+camera lens puts it at $x$ from the middle of the frame:
+
+```math
+\sin\beta - \sin\alpha = G\,\lambda \qquad x = f_3 \tan(\beta - \beta_0) \qquad \lambda_0 = \frac{\sin(\alpha+\delta) - \sin\alpha}{G}
+```
+
+**Dispersion**, in nm per pixel. Only the grating and the camera lens count:
+
+```math
+\frac{d\lambda}{dx}\,p = \frac{p\,\cos\beta_0}{G\,f_3}
+```
+
+**Spectral resolution** set by the slit, and the width of the slit's image. The resolution depends on the
+slit and the collimator, not on the camera lens, which only sets how many pixels the line covers:
+
+```math
+\Delta\lambda = \frac{w\,\cos\alpha}{G\,f_2} \qquad w' = w\,\frac{f_3}{f_2}\,\frac{\cos\alpha}{\cos\beta_0}
+```
+
+**Along the slit**: the length of slit the sensor sees, the field of view, and the angle of one row:
+
+```math
+h = n_y\,p\,\frac{f_2}{f_3} \qquad \mathrm{FOV} = 2\arctan\frac{h}{2 f_1} \qquad \theta_{row} \approx \frac{p\,f_2}{f_1 f_3}
+```
+
+**Across the slit** (the scan direction): the width of the slit in the scene, and motor steps per slit width.
+About 2 or more samples the scene fully:
+
+```math
+\theta_w \approx \frac{w}{f_1} \qquad s = \frac{\theta_w}{\theta_s}
+```
+
+**Beam and light.** The beam after the collimator has to fit through the grating and the camera lens:
+
+```math
+D = \frac{f_2}{N} \qquad \text{signal per pixel on a broadband scene} \propto w
+```
+
+**Second order** of $\lambda$ lands on the first order of $2\lambda$, so a band is clean as long as its red end is
+below twice the shortest wavelength that gets through the lenses.
+
+Worked out for the present parts, and with a 25 mm collimator:
+
+| | 6 / 12 / 16 mm, 20 µm slit | 6 / 25 / 16 mm, 20 µm slit |
+|---|---|---|
+| Wavelength in the middle $\lambda_0$ | 550 nm | 550 nm |
+| Dispersion | 0.588 nm per pixel | 0.588 nm per pixel |
+| Spectrum across 800 pixels | 313 to 781 nm | 313 to 781 nm |
+| Slit-limited resolution $\Delta\lambda$ | 5.5 nm | 2.6 nm |
+| Slit image $w'$ | 27.9 µm = 9.3 pixels | 13.4 µm = 4.5 pixels |
+| Slit length seen $h$ | 2.9 mm | 6.0 mm |
+| Field along the slit | 27° | 53° |
+| One row | 0.021° | 0.045° |
+| Slit width in the scene $\theta_w$ | 0.19° | 0.19° |
+| Motor steps per slit width $s$ | 1.7 | 1.7 |
+
+- The 20 µm slit still covers several pixels, so the pixels do not limit the resolution. Neighbouring
+  columns can be added up to win back signal without losing much resolution.
+- It passes 40% of the light of a 50 µm slit, so exposures are about 2.5 times longer.
+- 1.7 steps per slit width is just under 2. The motor step is fixed at 1/16, so only a wider slit or a
+  shorter objective raises it. In practice the loss is small.
+- The field is what the sensor could see; the lenses may leave its ends dark, more so at 53°.
+- The red end, 781 nm, is clean of second order if nothing below 390 nm gets through.
+
+These follow the printed parts (`stl/src/common.scad`), where the light leaves the grating at 19.8° from its
+normal.
 
 ## Using it
 

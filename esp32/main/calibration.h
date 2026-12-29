@@ -31,6 +31,13 @@ typedef struct {
 // present ones as it is loaded (adjusted = true below), so going back to the old ones gives back the
 // measured calibration.
 
+typedef enum { CAL_SLIT_CALCULATED, CAL_SLIT_LAMP, CAL_SLIT_HAND } cal_slit_how_t;
+typedef struct {
+    cal_slit_how_t how;               // CAL_SLIT_CALCULATED: no such point
+    double col, row;                  // webcam pixels
+    char time[24];
+} cal_slit_at_t;
+
 // Registration snapshot (slit and grating out): picam raw pixel -> webcam pixel.
 typedef struct {
     bool valid;
@@ -44,6 +51,10 @@ typedef struct {
     cm_arm_line_t arm;                // side != 0: where the slit falls, for an angled telescope arm
     uint32_t exposure_us;
     char time[24];
+    // A point of the webcam image that the slit was seen to be on, which moves the calculated slit
+    // line sideways: the slit and its holder do not go in at quite the same place each time, and the
+    // map is carried on a long way from the matched part. Goes with this registration.
+    cal_slit_at_t slit_at;
 } cal_registration_t;
 
 // Where the slit falls on the picam frame when the grating is out.
@@ -114,6 +125,9 @@ esp_err_t calibration_set_offset_at(int col, int row);
 // Each of these updates the calibration in memory and writes calibration.json (creating it
 // if there was none). The other fields in the file are kept.
 esp_err_t calibration_save_registration(const cal_registration_t *reg);
+// Sets reg.slit_at (time is filled in); CAL_SLIT_CALCULATED goes back to the calculated line.
+// ESP_ERR_INVALID_STATE without a registration, ESP_ERR_INVALID_ARG if the point is off its webcam image.
+esp_err_t calibration_save_slit_at(cal_slit_how_t how, double col, double row);
 // Sets the camera's orientation (it must accept it) and works out the rest of the calibration
 // again for it: sections taken in another orientation are ignored but stay in the file.
 esp_err_t calibration_save_orientation(const cal_orientation_t *o);
@@ -145,6 +159,8 @@ double calibration_slit_x(double y);
 // telescope arm it comes from the registration's arm line and the slit section is not used.
 // False if there is no registration.
 bool calibration_webcam_point(double y, double *col, double *row);
+// How far reg.slit_at moved the slit line to the right, in webcam pixels (included in the above).
+double calibration_slit_shift(void);
 // Outline of the hyperspectral camera's whole frame on the webcam image, as the registration saw
 // it: 4 * per_edge points (see cm_warp_outline). False if there is no registration.
 bool calibration_field_outline(int per_edge, double (*pts)[2]);

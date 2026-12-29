@@ -359,6 +359,38 @@ static int test_wavelength(double sigma_px, double prior_off_nm, double prior_sc
 
 // Packs 12-bit or 10-bit values the way the sensors send them, unpacks them back at every
 // start column and length, and checks the 12-bit scale (10-bit values come back shifted by 2).
+// A sweep past a lamp whose picture is far wider and flat on the webcam (saturated), with a window, a
+// second lamp at another height and noise. The slit is at webcam cell column 100.3 of 160.
+static int test_sweep(int kind, const char *name)
+{
+    enum { GW = 160, GH = 60, NF = 270 };
+    uint8_t *web = malloc(GW * GH * NF);
+    float sig[NF];
+    const double slit = 100.3, step = 0.45;   // cells per frame
+    for (int i = 0; i < NF; i++) {
+        // Things move across the webcam as the scanner turns; the lamp reaches the slit at frame 150.
+        const double lamp = slit + (i - (kind == 1 ? 262 : 150)) * step, lamp2 = lamp + (kind == 3 ? -25 : -45), window = lamp - 70;
+        for (int y = 0; y < GH; y++) {
+            for (int x = 0; x < GW; x++) {
+                double v = 40 + 25 * sin(0.9 * (x - lamp)) * sin(0.7 * y) + 10 * (urand() - 0.5);
+                v += 600 * exp(-(pow(x - lamp, 2) + pow(y - 27, 2)) / 40);
+                v += 500 * exp(-(pow(x - lamp2, 2) + pow(y - (kind == 3 ? 30 : 50), 2)) / 20);
+                v += fabs(x - window) < 6 && y < 35 ? 90 : 0;
+                web[(i * GH + y) * GW + x] = (uint8_t)fmin(v, 255);
+            }
+        }
+        sig[i] = (float)((kind == 2 ? 2 : 100) * exp(-pow(lamp - slit, 2) / 5) + 2 * nrand());
+        sig[i] += (float)(kind == 2 ? 0 : 6 * exp(-pow(window - slit, 2) / 18));
+    }
+    double col = -1, match = 0;
+    char err[96] = "";
+    const int rc = cm_slit_from_sweep(web, GW, GH, NF, sig, 15, 40, 45, 126, &col, &match, err, sizeof(err));
+    const int ok = kind ? rc != 0 : rc == 0 && fabs(col - slit) < 0.75;
+    printf("%-34s %s  column %.2f (true %.2f, cells of 4 px), match %.2f %s\n", name, ok ? "PASS" : "FAIL", col, slit, match, err);
+    free(web);
+    return ok;
+}
+
 static int test_unpack(int bits)
 {
     const int w = 40, h = 3;
@@ -430,6 +462,10 @@ int main(void)
     ok &= test_smile(1, 1, "smile, mono sensor");
     ok &= test_wavelength(1.6, 0, 1.0, 1, 1, "wavelength, mono sensor");
     ok &= test_wavelength(0.8, 0, 1.0, 1, 1, "wavelength, mono sensor, sharp lines");
+    ok &= test_sweep(0, "slit from a lamp sweep");
+    ok &= test_sweep(1, "sweep ends on the lamp, refused");
+    ok &= test_sweep(3, "two lamps in view, refused");
+    ok &= test_sweep(2, "lamp too faint, refused");
     ok &= test_unpack(12);
     ok &= test_unpack(10);
     printf(ok ? "all passed\n" : "SOME FAILED\n");

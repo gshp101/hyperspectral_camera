@@ -649,6 +649,16 @@ API: `POST /api/calibration/optics?objective=6&collimator=12&camera=16&lines=300
    if that is 80 nm or 30% off. So the grating and the camera lens have to be set about right. With a sweep of 0 the motor stays still and 16 frames are
    added: point the slit straight at the lamp. Automatic exposure starts at 20 ms and halves
    whenever a frame saturates; saturated rows are left out. **Cancel** stops the scan.
+   **Where the slit is.** The line worked out by the registration is only as good as the arm angle, the
+   way the slit sits in its holder and the webcam's distortion, since it is carried on a long way from the
+   part of the picture that was matched. So the sweep also measures it. The lamp lights the slit only while it
+   is on it, so the slit is at the webcam column that brightens in step with the light on the
+   spectrometer camera. The green line is moved sideways to that column (its tilt and heights stay as calculated) and the
+   result is kept as `"slit_at"` in the registration. The lamp should be the brightest thing around and
+   the sweep has to go right past it; if the answer is not clear, the line stays and the page says why. A new registration snapshot
+   goes back to the calculated line, so do the lamp scan after it, and again whenever the slit or its holder has been out:
+   that moves the wavelengths too. **Place slit line by hand** under the viewfinder does
+   the same by eye.
    The result is the wavelength of every raw column for smile-corrected rows. The lines run
    from about 405 to 612 nm, so the red end of the window past 612 nm is extrapolated; expect
    a few tenths of a nm inside the lines and up to about half a nm at the red end.
@@ -808,7 +818,7 @@ raw statistics in `X-Raw-*` headers and a focus score in `X-Focus`), `GET /api/w
 `POST /api/calibration/window?ul=466,198&lr=738,786`,
 `POST /api/calibrate/start?step=registration|slit|smile|wavelength&exposure=0` (wavelength also
 takes `angle=30`, 0 = hold still), `GET /api/calibrate/status`, `POST /api/calibrate/cancel`,
-`POST /api/calibrate/slit?x=1014&dxdy=0`, `POST /api/calibrate/clear?what=registration|slit|smile|wavelength|orientation`,
+`POST /api/calibrate/slit?x=1014&dxdy=0`, `POST /api/calibrate/slit_line?col=401&row=220` (without them: back to the calculated line), `POST /api/calibrate/clear?what=registration|slit|smile|wavelength|orientation`,
 and the viewfinder's frames at `http://<scanner>:81/webcam.jpg` (the newest webcam frame;
 `?after=N` waits for one other than number N, which the last answer gave in `X-Frame-Seq`). `scan/start` also takes `line=centre`
 and `smile=0` to skip the calibration.

@@ -48,6 +48,8 @@
   <div id="vfMsg" style="font-family:monospace; white-space:pre-wrap; background:#fff3cd; padding:8px; display:none"></div>
   <details id="usbLogBox"><summary>USB log</summary><div id="usbLog" style="font-family:monospace; white-space:pre-wrap; background:#f3f3f3; padding:8px; font-size:small"></div></details>
   <div id="slitNote" style="font-size:small"></div>
+  <div id="slitTools" style="display:none"><button id="slitPlace">Place slit line by hand</button>
+  <button id="slitCalc" style="display:none">Back to the calculated line</button> <span id="slitPlaceInfo" style="font-size:small"></span></div>
   <div><button id="webcamTest">Test line grab</button> <span id="webcamInfo"></span> <span id="webcamTestResult"></span></div>
   <div><button id="setOffset">Set target offset</button> <span id="calInfo"></span></div>
 </fieldset>
@@ -122,7 +124,10 @@
   <p class="calStep"><b>Wavelength.</b> Slit and grating in, after the smile. Put a fluorescent lamp (a tube or
   an energy-saving bulb, switched on) in the scene and scan across it. The scanner finds the lamp's
   mercury lines (405, 436, 546, 577 nm) and phosphor lines (488, 543, 612 nm) and works out the
-  wavelength of every column. A sweep of 0 holds still: point the slit straight at the lamp.</p>
+  wavelength of every column. The sweep also measures where the slit is on the webcam and moves the green
+  line there. Let the lamp be the brightest thing in view, and sweep right past it. Do this again whenever the
+  slit or its holder has been out. A sweep of 0 holds still: point the slit straight at the lamp (the green
+  line is then not measured).</p>
   <label for="calWlAngle">Sweep (°)</label> <input id="calWlAngle" type="number" value="30" min="0" max="90">
   <button id="calWl">Scan fluorescent lamp</button> <button id="calCancel">Cancel</button>
   <progress id="calProgress" value="0" max="1" style="width:100%;display:none"></progress><br>
@@ -230,6 +235,7 @@ setInterval(refreshMotor, 1000);
 refreshMotor();
 let cal = null;
 let pickingOffset = false;
+let pickingSlit = false;
 function placeOverlay() {
   const img = document.getElementById('vf');
   const box = document.getElementById('vfbox');
@@ -332,8 +338,16 @@ function showCal() {
   document.getElementById('slitNote').textContent = cal.registration
     ? `Blue outline: the whole sensor of the hyperspectral camera, with any part the lenses leave dark, as it was with the grating out. ` +
       `Green line: where the slit falls (registered ${cal.registration.time}, match ${cal.registration.ncc}` +
-      (cal.registration.arm_side ? '; the telescope arm is angled, so the slit is off to one side of the field).' : ').')
+      (cal.registration.arm_side ? '; the telescope arm is angled, so the slit is off to one side of the field). ' : '). ') +
+      {calculated: 'Its place is only calculated so far: the lamp scan (Calibration, Wavelength) measures it.',
+       lamp: `Its place was measured with the lamp scan of ${cal.registration.slit_time}, `,
+       hand: `Its place was set by hand ${cal.registration.slit_time}, `}[cal.registration.slit_how] +
+      (cal.registration.slit_how === 'calculated' ? '' :
+        `${Math.abs(cal.registration.slit_shift).toFixed(0)} px ${cal.registration.slit_shift < 0 ? 'left' : 'right'} of the calculated line. ` +
+        'Measure it again whenever the slit has been out.')
     : 'No registration yet: scans use the centre column of the webcam.';
+  document.getElementById('slitTools').style.display = cal.registration ? '' : 'none';
+  document.getElementById('slitCalc').style.display = cal.registration && cal.registration.slit_how !== 'calculated' ? '' : 'none';
   if (document.activeElement !== document.getElementById('slitX'))
     document.getElementById('slitX').value = cal.slit.x.toFixed(1);
   const win = `${cal.sensor} window ${cal.window.ul.join(',')}-${cal.window.lr.join(',')}` +
@@ -355,9 +369,27 @@ async function loadCalibration() {
 }
 document.getElementById('setOffset').onclick = () => {
   pickingOffset = true;
+  pickingSlit = false;
+  document.getElementById('slitPlaceInfo').textContent = '';
   document.getElementById('calInfo').textContent = 'click the viewfinder where the hyperspectral camera target really is';
 };
+document.getElementById('slitPlace').onclick = () => {
+  pickingSlit = !pickingSlit;
+  pickingOffset = false;
+  document.getElementById('slitPlaceInfo').textContent = pickingSlit
+    ? 'Turn the scanner until the lamp\'s spectrum is brightest in the camera check, then click the lamp in the viewfinder.' : '';
+};
+document.getElementById('slitCalc').onclick = () => calPost('/api/calibrate/slit_line');
 document.getElementById('vf').onclick = async (ev) => {
+  if (pickingSlit) {
+    pickingSlit = false;
+    document.getElementById('slitPlaceInfo').textContent = '';
+    // From picture pixels to those of the webcam frame the registration was made with.
+    const [w, h] = cal.registration.webcam_size;
+    calPost(`/api/calibrate/slit_line?col=${(ev.offsetX * w / ev.target.clientWidth).toFixed(1)}` +
+            `&row=${(ev.offsetY * h / ev.target.clientHeight).toFixed(1)}`);
+    return;
+  }
   if (!pickingOffset) return;
   pickingOffset = false;
   const img = ev.target;

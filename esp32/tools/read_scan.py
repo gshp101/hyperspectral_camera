@@ -4,13 +4,14 @@
     python3 read_scan.py SCAN_00003.hsi                # summary and RGB preview PNG
     python3 read_scan.py SCAN_00003.hsi --pickle       # also write SCAN_00003.pkl in the Pi format
     python3 read_scan.py SCAN_00003.hsi --cube         # also write the raw window stack as .npy
-    python3 read_scan.py SCAN_00003.hsi --hypercube    # also write SCAN_00003_cube.pkl for viewer.py
+    python3 read_scan.py SCAN_00003.hsi --hypercube    # also write SCAN_00003_cube.pkl for hsview
 
 scan_db.py downloads scans, keeps them in a database and makes the hypercubes in one go.
 
-The --hypercube output is what DataLook.asHSI made on the Pi, ready for viewer.py: a pickled dict
-with 'ref' (rows, columns, bands; the picture the right way up, black level taken off), 'lbl' (the
-webcam's RGB picture, same rows and columns) and 'wavelengths' (nm per band, when calibrated).
+The --hypercube output opens in hsview (https://github.com/gshp101/hyperspectral-viewer) and has the
+layout of DataLook.asHSI on the Pi: a pickled dict with 'ref' (rows, columns, bands; the picture
+the right way up, black level taken off), 'lbl' (RGB, same rows and columns: the webcam pixels
+under the slit line at every step, side by side) and 'wavelengths' (nm per band, when calibrated).
 
 The --pickle output has the same layout as the Pi's scan files (info dict, one dict
 per frame with 'frameLine', 'picam', 'metadata', 'angle', 'frame', 'time', then the
@@ -182,12 +183,10 @@ class ScanFile:
         return cube, lines, None if wl is None else wl[bands].copy()
 
     def write_hypercube(self, out_path, flip_rows=False, flip_columns=False):
-        """Writes the viewer.py pickle and returns (cube shape, rgb). Rows and columns are padded with
-        zeros to a multiple of 16, which the viewer needs."""
+        """Writes the hypercube pickle and returns (cube shape, rgb). 'lbl' always has the rows and
+        columns of 'ref', so that hsview takes it as the cube's reference image."""
         cube, rgb, wl = self.hypercube(flip_rows, flip_columns)
-        pad = [(0, -cube.shape[0] % 16), (0, -cube.shape[1] % 16), (0, 0)]
-        out = {'ref': np.pad(cube, pad), 'lbl': np.pad(rgb, pad),
-               'scan_info': {'header': self.header, 'footer': self.footer, 'size': cube.shape[:2]}}
+        out = {'ref': cube, 'lbl': rgb, 'scan_info': {'header': self.header, 'footer': self.footer}}
         if wl is not None:
             out['wavelengths'] = wl
         with open(out_path, 'wb') as f:
@@ -223,7 +222,7 @@ def main():
     ap.add_argument('scan')
     ap.add_argument('--pickle', action='store_true', help='write a Pi-format .pkl next to the scan')
     ap.add_argument('--cube', action='store_true', help='write the raw window stack as .npy')
-    ap.add_argument('--hypercube', action='store_true', help='write a hypercube .pkl for viewer.py')
+    ap.add_argument('--hypercube', action='store_true', help='write a hypercube .pkl for hsview')
     args = ap.parse_args()
 
     scan = ScanFile(args.scan)

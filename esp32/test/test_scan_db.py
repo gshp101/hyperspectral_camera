@@ -13,6 +13,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 import numpy as np
@@ -146,12 +147,12 @@ class ScanDbTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(os.path.join(self.disk, r['folder']))),
                          ['SCAN_00003.hsi', 'SCAN_00003_cube.pkl', 'SCAN_00003_ov0.jpg', 'SCAN_00003_rgb.png'])
         c = self.cube(1)
-        self.assertEqual(c['ref'].shape, (32, 16, W))           # padded to multiples of 16 for viewer.py
-        self.assertEqual(c['lbl'].shape, (32, 16, 3))
-        np.testing.assert_array_equal(c['ref'][:H, :N], scene())
-        self.assertEqual(c['ref'][H:].any() or c['ref'][:, N:].any(), False)
+        self.assertEqual(c['ref'].shape, (H, N, W))
+        self.assertEqual((c['lbl'].shape, c['lbl'].dtype), ((H, N, 3), np.uint8))
+        np.testing.assert_array_equal(c['ref'], scene())
+        np.testing.assert_array_equal(c['lbl'][:, :, 0], (scene()[:, :, 0] + 256) // 100)   # pixel for pixel
         self.assertEqual((c['wavelengths'][0], len(c['wavelengths'])), (400, W))
-        # What viewer.py tests for to tell a cube from other pickles.
+        # What hsview tests for to tell a cube from other pickles.
         self.assertFalse({'frame', 'angle', 'hypercube'} & set(c))
         self.assertIn('bookshelf', self.run_cmd('list')[1])
         self.assertIn('"deg_per_step": 0.1125', self.run_cmd('show', '1')[1])
@@ -168,6 +169,22 @@ class ScanDbTest(unittest.TestCase):
         self.run_cmd('init', '--flip-columns')          # kept for every cube
         self.run_cmd('convert', '1')
         np.testing.assert_array_equal(self.cube(1)['ref'][:H, :N], scene()[:, ::-1])
+
+    def test_view_opens_the_cube(self):
+        self.run_cmd('sync')
+        log = os.path.join(self.tmp, 'opened')
+        viewer = os.path.join(self.tmp, 'hsview')
+        with open(viewer, 'w') as f:
+            f.write('#!/bin/sh\necho "$@" > "%s.part" && mv "%s.part" "%s"\n' % (log, log, log))
+        os.chmod(viewer, 0o755)
+        self.assertEqual(self.run_cmd('view', '1', '--hsview', viewer)[0], 0)
+        for _ in range(100):
+            if os.path.exists(log):
+                break
+            time.sleep(0.05)
+        with open(log) as f:
+            self.assertEqual(f.read().strip(), self.run_cmd('path', '1')[1].strip() + ' --band-axis 2')
+        self.assertIn('was not found', self.run_cmd('view', '1', '--hsview', viewer + '-none')[1])
 
     def test_only_new_scans_are_downloaded(self):
         self.run_cmd('sync')

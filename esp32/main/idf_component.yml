@@ -8,6 +8,8 @@ dependencies:
   # matching C6 image is built in (c6_firmware/, installed from the web page). When moving
   # to a newer series, rebuild that image with tools/build_c6_firmware.sh.
   espressif/esp_hosted: "~3.1.0"
+  # Answers for http://<hostname>.local/ on the network (no longer part of ESP-IDF itself).
+  espressif/mdns: "^1.8"
   # UVC (USB video class) host driver for the webcam. 2.6.1 fixes isochronous
   # webcams that opened but never delivered a frame, and lists frame sizes.
   espressif/usb_host_uvc: "^2.6.1"

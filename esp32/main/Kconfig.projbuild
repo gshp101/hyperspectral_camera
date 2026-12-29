@@ -10,6 +10,9 @@ menu "Hyperspectral scanner"
         config HSI_HOSTNAME
             string "Hostname"
             default "hsi-scanner"
+            help
+                The scanner answers at http://<hostname>.local/. Enter the name
+                without ".local", using only letters, digits and hyphens.
         config HSI_AP_SSID
             string "Fallback access point name"
             default "hsi-scanner"

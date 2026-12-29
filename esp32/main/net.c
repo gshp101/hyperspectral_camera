@@ -6,6 +6,7 @@
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
+#include "mdns.h"
 #include "esp_wifi.h"     // provided by esp_wifi_remote on the P4, which has no radio of its own
 #include "sdkconfig.h"
 #include "net.h"
@@ -59,7 +60,26 @@ static esp_err_t start_ap(void)
     return ESP_OK;
 }
 
-esp_err_t net_init(void)
+// Answers for "<hostname>.local" (Bonjour/mDNS). The hostname set on the network interface is
+// only sent to the router with the DHCP request; .local names are answered by the device
+// itself. The name is a convenience, so a failure here never stops the scanner.
+static void start_mdns(void)
+{
+    esp_err_t err = mdns_init();
+    if (err == ESP_OK) {
+        err = mdns_hostname_set(CONFIG_HSI_HOSTNAME);
+    }
+    if (err == ESP_OK) {
+        err = mdns_service_add("Hyperspectral scanner", "_http", "_tcp", CONFIG_HSI_HTTP_PORT, NULL, 0);
+    }
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "also answering at http://%s.local/", CONFIG_HSI_HOSTNAME);
+    } else {
+        ESP_LOGW(TAG, "no %s.local name (%s), use the IP address", CONFIG_HSI_HOSTNAME, esp_err_to_name(err));
+    }
+}
+
+static esp_err_t connect_or_start_ap(void)
 {
     ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif");
     esp_err_t err = esp_event_loop_create_default();
@@ -95,6 +115,13 @@ esp_err_t net_init(void)
         esp_netif_destroy_default_wifi(sta);
     }
     return start_ap();
+}
+
+esp_err_t net_init(void)
+{
+    ESP_RETURN_ON_ERROR(connect_or_start_ap(), TAG, "network");
+    start_mdns();   // on whichever interface came up: the joined network or our access point
+    return ESP_OK;
 }
 
 bool net_is_station(void)

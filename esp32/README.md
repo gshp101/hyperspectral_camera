@@ -168,7 +168,7 @@ grep -E '^CONFIG_HSI_(WIFI_SSID|WIFI_PASSWORD|AP_SSID|AP_PASSWORD|HOSTNAME|NTP_S
 idf.py build
 ```
 
-The first build needs internet: it downloads `esp_wifi_remote`, `esp_hosted` and
+The first build needs internet: it downloads `esp_wifi_remote`, `esp_hosted`, `mdns` and
 `usb_host_uvc` from the Espressif component registry into `managed_components/`, then
 compiles everything (a few minutes the first time, seconds after that). It ends with
 `Project build complete`.
@@ -217,13 +217,19 @@ The scanner runs in one of two modes:
 
 - **Station** (joins your network): used when a network is set in menuconfig. The log
   prints the address, for example `http://192.168.1.57/`. Open it in a browser on any
-  computer or phone on the same network. Your router may also let you use
-  `http://hsi-scanner/` (the hostname set in menuconfig), but that depends on the router.
+  computer or phone on the same network.
 - **Hub** (its own access point): used when no network is set, or when it cannot join
   the network within 20 seconds (the log says `falling back to access point`). Join the
   Wi-Fi network `hsi-scanner` with password `hyperspectral`, then browse to
   <http://192.168.4.1/>. The name and password are under menuconfig -> Hyperspectral
   scanner -> Wi-Fi. Your computer has no internet while it is on this network.
+
+In both modes the scanner also answers at <http://hsi-scanner.local/> (the hostname set in
+menuconfig plus `.local`). Type the `http://` as well, or the browser may search for the name
+instead. If the name does not open but the IP address does, check on the Mac with
+`ping hsi-scanner.local`: a guest network or a router that isolates its clients blocks these
+names, and a VPN can too. On recent macOS the browser also needs permission under System
+Settings -> Privacy & Security -> Local Network.
 
 You don't need the USB cable once you know the address; any 5 V 3 A USB-C supply will do.
 Without the cable, use the address from the last time, or check your router's device list.

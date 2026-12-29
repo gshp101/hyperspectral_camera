@@ -36,6 +36,8 @@ static const char *TAG = "cal_steps";
 #define SWEEP_CELL_W 4           // webcam pixels averaged into one of the small images kept
 #define SWEEP_CELL_H 8
 #define SWEEP_MAX_FRAMES 400     // of them; a longer sweep keeps every second one, and so on
+#define SWEEP_WEBCAM_MS 500      // longest wait for a webcam picture
+#define SWEEP_MAX_MISSED 10      // give up on the webcam after this many steps in a row without one
 #define SWEEP_BLOCK 32           // raw rows added up as one height of the slit
 
 static calsteps_status_t s_st;
@@ -556,8 +558,9 @@ typedef struct {
     float *sig;                  // nf rows of nb: light through each height of the slit
     int gw, gh, nb, nf, every;
     uint32_t seq;
+    int missed, missed_row;      // steps without a webcam picture: in all, and the last ones in a row
     bool on;
-    char why[64];                // when not on
+    char why[96];                // when not on
 } sweep_t;
 
 static void sweep_begin(sweep_t *s, int nmax, int nr)
@@ -597,9 +600,21 @@ static void sweep_add(sweep_t *s, int n, const uint16_t *strip, int nc, float k)
     }
     const uint8_t *rgb;
     uint16_t w, h, stride;
-    if (webcam_decode(&s->seq, 1000, &rgb, &w, &h, &stride) != ESP_OK || w / SWEEP_CELL_W != s->gw || h / SWEEP_CELL_H != s->gh) {
+    // A late or damaged picture now and then only costs that step.
+    const esp_err_t err = webcam_decode(&s->seq, SWEEP_WEBCAM_MS, &rgb, &w, &h, &stride);
+    if (err != ESP_OK) {
+        s->missed++;
+        ESP_LOGW(TAG, "no webcam picture at step %d (%s)", n, esp_err_to_name(err));
+        if (++s->missed_row >= SWEEP_MAX_MISSED) {
+            s->on = false;
+            snprintf(s->why, sizeof(s->why), "no usable webcam picture for %d steps (%s)", s->missed_row, esp_err_to_name(err));
+        }
+        return;
+    }
+    s->missed_row = 0;
+    if (w / SWEEP_CELL_W != s->gw || h / SWEEP_CELL_H != s->gh) {
         s->on = false;
-        strlcpy(s->why, "the webcam stopped sending pictures", sizeof(s->why));
+        strlcpy(s->why, "the webcam changed its picture size", sizeof(s->why));
         return;
     }
     uint8_t *o = s->web + (size_t)s->nf * s->gw * s->gh;
@@ -672,8 +687,8 @@ static void sweep_end(sweep_t *s, int y0, char *note, size_t len)
         const int gc = (int)(c0 / SWEEP_CELL_W), gr = (int)(row / SWEEP_CELL_H), reach = s->gh / 5;   // the two cameras' heights agree roughly
         const int rc = cm_slit_from_sweep(s->web, s->gw, s->gh, s->nf, t, gr - reach, gr + reach + 1,
                                           gc - s->gw / 4, gc + s->gw / 4 + 1, &col, &match, err, sizeof(err));
-        ESP_LOGI(TAG, "slit from the sweep: rc %d, raw rows from %d, webcam col %.1f row %.0f, match %.2f, %d frames", rc,
-                 y0 + bb * SWEEP_BLOCK, rc ? 0 : (col + 0.5) * SWEEP_CELL_W - 0.5, row, match, s->nf);
+        ESP_LOGI(TAG, "slit from the sweep: rc %d, raw rows from %d, webcam col %.1f row %.0f, match %.2f, %d frames, %d missed", rc,
+                 y0 + bb * SWEEP_BLOCK, rc ? 0 : (col + 0.5) * SWEEP_CELL_W - 0.5, row, match, s->nf, s->missed);
         if (rc == 0) {
             col = (col + 0.5) * SWEEP_CELL_W - 0.5;
             const esp_err_t e = calibration_save_slit_at(CAL_SLIT_LAMP, col, row);

@@ -202,7 +202,7 @@ void cm_smile_relens(cm_smile_t *s, double raw_h, const cm_optics_t *from, const
 
 #define CM_WL_MAX_DEGREE 3
 #define CM_WL_MAX_PEAKS 40
-#define CM_WL_MAX_LINES 12
+#define CM_WL_MAX_LINES 16
 
 typedef struct {
     float x;                  // raw column of the line centre (reference rows of the smile)
@@ -261,7 +261,8 @@ int cm_wl_combine(const float *specs, const float *scores, int nframes, int ncol
 
 // Finds the emission lines in spec (columns x_first..x_first+ncols-1) and fits the wavelength
 // of each column. The prior (nm at column prior_x, nm per column) only sets where to look:
-// the dispersion may be 30% off and the offset up to 80 nm. degree: 1 or 2 (2 needs 5 lines,
+// the dispersion may be 30% off and the offset up to 200 nm, as long as the lamp's lines from 436
+// to 612 nm are in the strip. A match that fits nearly as well in another place is refused. degree: 1 or 2 (2 needs 5 lines,
 // otherwise 1 is used). Returns 0 on success; on failure out->error says why.
 int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double prior_x, double prior_nm_per_px,
               int degree, cm_wl_t *out);

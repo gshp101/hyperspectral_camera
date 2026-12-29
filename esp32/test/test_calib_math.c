@@ -355,6 +355,45 @@ static int test_wavelength(double sigma_px, double prior_off_nm, double prior_sc
     return ok;
 }
 
+// The printed spectrograph's whole frame (OV9281 on its side, 0.6 nm per column) with a tri-phosphor
+// lamp as the scanner saw it: lines out to the grating's second order, off_nm away from where the
+// optics put them. fwhm: resolution in nm. At off_nm 95 (a slit 0.35 mm to one side) the search
+// used to settle on a wrong match.
+static int test_whole_frame(double off_nm, double fwhm, int visible, const char *name)
+{
+    // Line, height, own width (nm).
+    static const double L[][3] = {
+        {404.656, 0.14, 0}, {435.833, 0.9, 0},  {450, 0.03, 40},    {487.7, 0.33, 5},   {491, 0.1, 6},
+        {542.4, 2.5, 3},    {546.074, 4, 0},    {549, 0.8, 6},      {576.96, 0.45, 0},  {579.066, 0.5, 0},
+        {587, 1.2, 5},      {593, 1.1, 4},      {599, 0.7, 4},      {611.6, 6, 3},      {617, 0.8, 6},
+        {631, 1.3, 6},      {650, 0.5, 5},      {662, 0.2, 6},      {687, 0.2, 7},      {695, 0.15, 5},
+        {709, 1.0, 5},      {763.511, 0.02, 0}, {811.531, 0.025, 0}, {842.3, 0.03, 0},  {871.666, 0.15, 0},
+    };
+    enum { N = 800 };
+    float spec[N];
+    double truth[N], err = 0;
+    for (int x = 0; x < N; x++) {
+        const double d = x - 400, l = truth[x] = 550 + off_nm - 0.604 * d - 2.3e-5 * d * d;
+        double v = 0;
+        for (size_t i = 0; i < sizeof(L) / sizeof(L[0]); i++) {
+            const double w = sqrt(fwhm * fwhm + L[i][2] * L[i][2]);
+            v += L[i][1] * fwhm / w * exp(-0.5 * pow((l - L[i][0]) / (w / 2.3548), 2));
+        }
+        spec[x] = (float)(20000 * v + 400 * exp(-pow((l - 560) / 120, 2)) + 60 * nrand());
+    }
+    cm_wl_t wl;
+    const int rc = cm_wl_fit(spec, N, 0, 550, 400, -0.588, 2, &wl);
+    for (int x = 0; x < N && rc == 0; x++) {
+        if (truth[x] > 405 && truth[x] < 800) {
+            err = fmax(err, fabs(cm_wl_nm(&wl, x) - truth[x]));
+        }
+    }
+    const int ok = visible ? rc == 0 && err < (fwhm > 6 ? 2.5 : 1.0) : rc != 0;
+    printf("%-34s %s  lines %d (Hg %d) rms %.3f nm, error max %.3f nm (405-800 nm) %s\n", name, ok ? "PASS" : "FAIL",
+           wl.nlines, wl.hg_lines, wl.rms_nm, err, wl.error);
+    return ok;
+}
+
 // ---- Raw unpacking (raw_unpack.h) ----
 
 // Packs 12-bit or 10-bit values the way the sensors send them, unpacks them back at every
@@ -462,6 +501,11 @@ int main(void)
     ok &= test_smile(1, 1, "smile, mono sensor");
     ok &= test_wavelength(1.6, 0, 1.0, 1, 1, "wavelength, mono sensor");
     ok &= test_wavelength(0.8, 0, 1.0, 1, 1, "wavelength, mono sensor, sharp lines");
+    ok &= test_whole_frame(95, 5, 1, "wavelength, slit 0.35 mm off");
+    ok &= test_whole_frame(95, 8, 1, "wavelength, slit off, coarse");
+    ok &= test_whole_frame(-95, 5, 1, "wavelength, slit off the other way");
+    ok &= test_whole_frame(0, 5, 1, "wavelength, whole frame, slit central");
+    ok &= test_whole_frame(170, 5, 0, "wavelength, blue lines out of frame");
     ok &= test_sweep(0, "slit from a lamp sweep");
     ok &= test_sweep(1, "sweep ends on the lamp, refused");
     ok &= test_sweep(3, "two lamps in view, refused");

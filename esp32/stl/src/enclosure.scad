@@ -165,6 +165,12 @@ led_pos      = [sw_x[0], 33.5]; // x, z: above the left switch
 pb_exit      = [6.5, 14];       // power wire slot in the bay floor
 pb_exit_pos  = [bay_x + bay_in[0] - 0.75 - pb_exit[0]/2, 45];
 pb_tie_pos   = [pb_exit_pos[0] - 11, pb_exit_pos[1]];   // zip tie anchor beside the slot
+// spare way into the electronics box: a hole over the lid's lead hole, under the 18650
+// holder, with a channel in the floor that brings the wires out in the bay
+pb_lead_pos  = [bat_wire_pos[0] - pb_pos[0], bat_wire_pos[1] - pb_pos[1]];
+pb_lead_end  = [bay_x + 5, 52];
+pb_lead_w    = 9;
+pb_lead_t    = 1.2;             // floor left under the channel
 pb_post      = 7;
 pb_posts     = [ for (y=[pb_wall, pb_wall + bay_in[1] - pb_post]) [bay_x + bay_in[0] - pb_post, y] ];   // cover screws
 pb_tabs_y    = [14, 66];        // cover tabs in the left wall
@@ -352,7 +358,7 @@ module power_box() {
                 translate([pb_posts[i][0] + pb_post, pb_posts[i][1] + i*(pb_post - eps), pb_h - 6 - pb_post]) cube(eps);
             }
             // stops that keep the holder out of the bay
-            for (y=[26, 50]) translate([bay_x, y, pb_floor - eps]) cube([1.5, 8, 8]);
+            for (y=[22, 36]) translate([bay_x, y, pb_floor - eps]) cube([1.5, 8, 8]);
             // zip tie anchor for the power wires
             translate([pb_tie_pos[0] - 3, pb_tie_pos[1] - 6, pb_floor - eps]) cube([6, 12, 5]);
         }
@@ -364,6 +370,9 @@ module power_box() {
         // power wires: straight down, outside the electronics box
         hull() for (s=[-1,1]) translate([pb_exit_pos[0], pb_exit_pos[1] + s*(pb_exit[1] - pb_exit[0])/2, -1])
             cylinder(d=pb_exit[0], h=pb_floor + 2, $fn=48);
+        // spare wire hole and its channel
+        translate([pb_lead_pos[0], pb_lead_pos[1], -1]) cylinder(d=bat_wire_d, h=pb_floor + 2, $fn=48);
+        hull() for (p=[pb_lead_pos, pb_lead_end]) translate([p[0], p[1], pb_lead_t]) cylinder(d=pb_lead_w, h=pb_floor - pb_lead_t + eps, $fn=48);
         // the 9V holder's screw positions, from below
         for (p=bat_screws) translate([bat_pos[0] - pb_pos[0] + p[0], bat_pos[1] - pb_pos[1] + p[1], -eps])
             cylinder(d=m3_pilot, h=pb_floor - 0.8, $fn=24);

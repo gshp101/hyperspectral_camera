@@ -113,12 +113,15 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 
 ![power box](images/power_box.png)
 
+![power box floor, with the spare wire hole](images/power_box_floor.png)
+
 - Screws to the same four lid holes as the 9V holder, from inside the lid, so the lid is not reprinted. Use M3x8 (5 mm of bite) or the old M3x6 (3 mm). It is 115 x 87 mm and stands 41.5 mm above the lid; it overhangs the box by 11 mm on the right and 8 mm at the back.
 - It starts 16 mm behind the webcam pedestal's foot, so the pedestal, its screws and the webcam cable hole stay clear. All four lid corner screws can be reached with it fitted; the rear ones need a screwdriver shaft longer than 45 mm.
 - **18650 holder**: 76 mm across, 81 mm front to back, held by two M3 screws (up to 5 mm into the floor) 57 mm apart on its centre line. Up to 28 mm tall with cells. **Check** that your holes are on the centre line (`hold_hole_sp`).
 - **Switches**: two snap-in rockers, 13.2 x 19.2 mm hole (printed 13.4 x 19.4), 1.6 mm panel. There is 45 mm behind the panel for push-on connectors.
 - **LED**: 5.2 mm hole above the left switch for a 5 mm LED (`led_d`), with a dab of glue behind. The resistor and spare wire go in the bay behind the switches. At 12-16.8 V, 2.2 kohm gives about 5-7 mA.
-- **Power wires** drop through a 6.5 x 14 mm slot in the bay's floor. It is outside the box's right wall, above the power port, and nothing opens into the electronics box: the floor covers the old 10 mm lead hole. Zip-tie the wires to the anchor beside the slot.
+- **Power wires** drop through a 6.5 x 14 mm slot in the bay's floor. It is outside the box's right wall, above the power port, so they stay out of the electronics box. Zip-tie the wires to the anchor beside the slot.
+- **Spare way into the electronics box**: a 10 mm hole in the floor lines up with the lid's 10 mm lead hole. It is under the 18650 holder; a 9 x 4.8 mm channel in the floor leads from it to the bay, so wires can be added later. Take out the holder's two screws to thread them. Cover the hole with tape until you need it.
 - **Cover**: lay it on about 2 mm to the right, slide it left so its two tabs enter the wall, then fit two M3x8 screws on the right.
 - Channels under the floor lead air from the lid's ESP32 vents out to the left.
 - 18650 cells can deliver very large currents. Put a fuse in the positive lead next to the holder, before the switches.

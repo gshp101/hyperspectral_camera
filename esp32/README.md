@@ -643,10 +643,14 @@ API: `POST /api/calibration/optics?objective=6&collimator=12&camera=16&lines=300
    doublet) are fitted as two lines a known distance apart, so the mercury line keeps its
    exact wavelength; a pair too close to split is matched at its mean. A quadratic (straight
    line with fewer than four lines) is then fitted from raw column to wavelength, weighting
-   the mercury lines most. At least two mercury lines must match. The search starts from the
+   the mercury lines most. At least two mercury lines must match; with a
+   coarse resolution, where 546 nm merges with its neighbour, the merged peak counts too if five lines match.
+   If the camera sees past them, Eu 709 nm, argon 763.5, 811.5 and 842 nm (the lamp's filling) and the
+   435.8 nm line again in the grating's second order (871.7 nm) hold the red end. The search starts from the
    previous fit, or for the printed spectrograph from the spectrum its grating and camera lens should
    give (otherwise from the Pi's wavelength list in `calibration.json`), and finds the lines even
-   if that is 80 nm or 30% off. So the grating and the camera lens have to be set about right. With a sweep of 0 the motor stays still and 16 frames are
+   if that is well over 100 nm or 30% off, as it is when the slit sits a few tenths of a millimetre to one side
+   (0.1 mm is about 27 nm with the 12 mm collimator). A match that would fit in another place too is refused. So the grating and the camera lens have to be set about right. With a sweep of 0 the motor stays still and 16 frames are
    added: point the slit straight at the lamp. Automatic exposure starts at 20 ms and halves
    whenever a frame saturates; saturated rows are left out. **Cancel** stops the scan.
    **Where the slit is.** The line worked out by the registration is only as good as the arm angle, the
@@ -655,12 +659,12 @@ API: `POST /api/calibration/optics?objective=6&collimator=12&camera=16&lines=300
    is on it, so the slit is at the webcam column that brightens in step with the light on the
    spectrometer camera. The green line is moved sideways to that column (its tilt and heights stay as calculated) and the
    result is kept as `"slit_at"` in the registration. The lamp should be the brightest thing around and
-   the sweep has to go right past it; if the answer is not clear, the line stays and the page says why. A new registration snapshot
+   the sweep has to go right past it; if the answer is not clear, the line stays and the page says why. A few steps without a webcam picture do no harm. A new registration snapshot
    goes back to the calculated line, so do the lamp scan after it, and again whenever the slit or its holder has been out:
    that moves the wavelengths too. **Place slit line by hand** under the viewfinder does
    the same by eye.
    The result is the wavelength of every raw column for smile-corrected rows. The lines run
-   from about 405 to 612 nm, so the red end of the window past 612 nm is extrapolated; expect
+   from about 405 to 612 nm, or to 709 nm and beyond if those lines are seen. Past the last one it is extrapolated; expect
    a few tenths of a nm inside the lines and up to about half a nm at the red end.
 
 Exposure is automatic unless one is typed in. The page warns if the shot was saturated or

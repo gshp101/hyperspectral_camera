@@ -11,6 +11,7 @@ into hyperspectral cubes. The ESP32 counterpart of code/CameraPi/databaseUtiliti
     python3 scan_db.py convert 12                # make the cube again
     python3 scan_db.py path 12                   # the cube's file name, for viewer.py
     python3 scan_db.py delete 12                 # delete the files, keep the database row
+    python3 scan_db.py clean                     # sync, then delete the synced scans from the scanner
 
 On the disk:
     scan_database.db                      SQLite, table "scans" (one row per scan)
@@ -22,7 +23,7 @@ On the disk:
     backups/                              the last 7 copies of the database
 
 The id is the database's own number: the scanner's numbers start again with a new SD card.
-Nothing is ever changed or deleted on the scanner or the card.
+Only clean deletes anything on the scanner, and only scans whose copy on the disk it has checked.
 """
 import argparse
 import csv
@@ -128,6 +129,17 @@ class Scanner:
     def stream(self, name):
         return self.open('/files/' + urllib.parse.quote(name))
 
+    def delete(self, name):
+        req = urllib.request.Request(self.base + '/files/' + urllib.parse.quote(name), method='DELETE')
+        try:
+            self.opener.open(req, timeout=30).close()
+        except urllib.error.HTTPError as e:
+            if e.code == 405:
+                raise Error('the scanner\'s firmware cannot delete files yet: build and flash the new version')
+            raise Error('the scanner did not delete %s: %s' % (name, e.read().decode('utf-8', 'replace') or e.code))
+        except (OSError, http.client.HTTPException) as e:
+            raise Error('no answer about deleting %s (%s); run clean again' % (name, getattr(e, 'reason', e)))
+
 
 class Folder:
     def __init__(self, path):
@@ -186,6 +198,14 @@ def fetch(source, name, size, dest):
         print('  %s: %s%s' % (name, problem, ', trying again' if attempt < 2 else ''))
         time.sleep(attempt)
     raise Error('could not copy %s' % name)
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(CHUNK), b''):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 # ---- The database ----
@@ -414,6 +434,67 @@ def cmd_import(args):
     return failed
 
 
+def why_keep(db, scanner, row, name, size):
+    """None when the scan on the scanner is safely on the disk, else why it must stay."""
+    if row is None:
+        return 'not in the database'
+    if row['deleted_at']:
+        return 'scan %d was deleted from the disk; this is the last copy (--deleted-too)' % row['id']
+    path = os.path.join(db.folder(row), row['name'])
+    if not os.path.isfile(path) or file_sha256(path) != row['sha256']:
+        return 'the copy on the disk (scan %d) is missing or damaged' % row['id']
+    # Name, size and time could agree by accident (new card, clock not set), so compare the
+    # start of the file too: the header and the first frame's pixel noise.
+    n = min(size, 64 * 1024)
+    try:
+        with scanner.stream(name) as r, open(path, 'rb') as f:
+            if r.read(n) != f.read(n):
+                return 'it is not the same scan as scan %d in the database' % row['id']
+    except (OSError, http.client.HTTPException) as e:
+        return 'could not be compared with the disk (%s)' % e
+    return None
+
+
+def cmd_clean(args):
+    cfg = load_config()
+    failed = cmd_sync(args)         # opens args.db
+    db, scanner = args.db, Scanner(args.scanner or cfg.get('scanner'))
+    camera = args.camera or cfg.get('camera', 'esp32')
+    files, index = scanner.files(), read_index(scanner.index())
+    doomed, size, count = [], 0, 0
+    for n in sorted(files):
+        if not re.fullmatch(r'SCAN_\d+\.hsi', n):
+            continue
+        known = db.known(camera, n, files[n], index.get(n, ('', ''))[0])
+        row = db.row(known['id']) if known else None
+        reason = None if row and row['deleted_at'] and args.deleted_too else why_keep(db, scanner, row, n, files[n])
+        if reason:
+            print('  keeping %s: %s' % (n, reason))
+            continue
+        # The scan last, so that a clean that breaks off is finished by the next one.
+        overviews = [o for o in sorted(files) if re.fullmatch(re.escape(n[:-4]) + r'_ov\d+\.jpg', o)]
+        doomed += overviews + [n]
+        size += sum(files[o] for o in overviews) + files[n]
+        count += 1
+        print('  %s  %7.1f MB  %s' % (n, files[n] / 1e6, 'deleted from the disk too' if row['deleted_at'] else 'scan %d on the disk' % row['id']))
+    if not count:
+        print('nothing to delete on the scanner')
+        return failed
+    what = '%d scan%s (%.0f MB)' % (count, '' if count == 1 else 's', size / 1e6)
+    if args.dry_run:
+        print('would delete %s from the scanner' % what)
+        return failed
+    if not args.yes:
+        print('Delete %s from the scanner? y/N ' % what, end='', flush=True)
+        if sys.stdin.readline().strip().lower() not in ('y', 'yes'):
+            print('nothing deleted')
+            return failed
+    for n in doomed:
+        scanner.delete(n)
+    print('deleted %s from the scanner' % what)
+    return failed
+
+
 def cmd_list(args):
     where, values = [], []
     if not args.all:
@@ -526,16 +607,23 @@ def main(argv=None):
     p.add_argument('--camera', help='name to record for this scanner (default: esp32)')
     flips(p, 'every cube from now on: ')
     for name, func, text in (('sync', cmd_sync, 'Download new scans from the scanner over Wi-Fi.'),
+                             ('clean', cmd_clean, 'Sync, then delete the scans that are safely on the disk from the scanner.'),
                              ('import', cmd_import, 'Take in new scans from the SD card or from .hsi files.')):
         p = command(name, func, text)
         if name == 'sync':
             p.add_argument('names', nargs='*', help='only these scans, such as SCAN_00003')
+        if name == 'clean':
+            p.set_defaults(names=[])
+            p.add_argument('--yes', action='store_true', help='do not ask')
+            p.add_argument('--deleted-too', action='store_true',
+                           help='also scans that were deleted from the disk, which loses them for good')
+        if name != 'import':
             p.add_argument('--scanner', help='address, instead of the one saved by init')
         else:
             p.add_argument('paths', nargs='+', help="the card, its hsi folder, or .hsi files")
         p.add_argument('--camera', help='scanner name, instead of the one saved by init')
         p.add_argument('--no-cube', action='store_true', help='do not make the hypercubes')
-        p.add_argument('--dry-run', action='store_true', help='only say what is new')
+        p.add_argument('--dry-run', action='store_true', help='only say what would be done')
     p = command('list', cmd_list, 'List the scans.')
     p.add_argument('--since', help='from this date on, YYYY-MM-DD')
     p.add_argument('--until', help='up to and including this date, YYYY-MM-DD')

@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
+#include <unistd.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "esp_http_server.h"
@@ -465,21 +466,53 @@ static esp_err_t files_get(httpd_req_t *req)
     return httpd_resp_sendstr_chunk(req, NULL);
 }
 
-// GET /files/<name> streams a file from the card.
-static esp_err_t file_get(httpd_req_t *req)
+// Copies <name> out of /files/<name>. False when it is not a plain file name.
+static bool file_name(httpd_req_t *req, char *clean, size_t len)
 {
     const char *name = req->uri + strlen("/files/");
-    char clean[64];
     size_t i = 0;
-    for (; name[i] && name[i] != '?' && i < sizeof(clean) - 1; i++) {
+    for (; name[i] && name[i] != '?'; i++) {
         char c = name[i];
-        if (!(isalnum((unsigned char)c) || c == '_' || c == '-' || c == '.')) {
-            return send_json(req, "400 Bad Request", "{\"error\":\"bad file name\"}");
+        if (i >= len - 1 || !(isalnum((unsigned char)c) || c == '_' || c == '-' || c == '.')) {
+            return false;
         }
         clean[i] = c;
     }
     clean[i] = 0;
-    if (i == 0 || strstr(clean, "..")) {
+    return i > 0 && !strstr(clean, "..");
+}
+
+// DELETE /files/<name> deletes a scan file (SCAN_*) from the card, for tools/scan_db.py clean.
+static esp_err_t file_delete(httpd_req_t *req)
+{
+    char clean[64];
+    if (!file_name(req, clean, sizeof(clean))) {
+        return send_json(req, "400 Bad Request", "{\"error\":\"bad file name\"}");
+    }
+    if (strncmp(clean, "SCAN_", 5) != 0) {
+        return send_json(req, "403 Forbidden", "{\"error\":\"only scan files can be deleted\"}");
+    }
+    if (scan_running() || calsteps_busy()) {
+        return send_json(req, "409 Conflict", "{\"error\":\"a scan or calibration is running\"}");
+    }
+    char path[96];
+    snprintf(path, sizeof(path), STORAGE_DIR "/%s", clean);
+    struct stat st;
+    if (!storage_ready() || stat(path, &st) != 0) {
+        return send_json(req, "404 Not Found", "{\"error\":\"no such file\"}");
+    }
+    if (unlink(path) != 0) {
+        return send_json(req, "500 Internal Server Error", "{\"error\":\"could not delete the file\"}");
+    }
+    ESP_LOGI(TAG, "deleted %s", clean);
+    return send_json(req, "200 OK", "{\"ok\":true}");
+}
+
+// GET /files/<name> streams a file from the card.
+static esp_err_t file_get(httpd_req_t *req)
+{
+    char clean[64];
+    if (!file_name(req, clean, sizeof(clean))) {
         return send_json(req, "400 Bad Request", "{\"error\":\"bad file name\"}");
     }
     char path[96];
@@ -1185,6 +1218,7 @@ esp_err_t web_start(void)
         {.uri = "/api/camera/preview", .method = HTTP_GET, .handler = camera_preview_get},
         {.uri = "/api/files", .method = HTTP_GET, .handler = files_get},
         {.uri = "/files/*", .method = HTTP_GET, .handler = file_get},
+        {.uri = "/files/*", .method = HTTP_DELETE, .handler = file_delete},
         {.uri = "/api/motor/status", .method = HTTP_GET, .handler = motor_status_get},
         {.uri = "/api/motor/calibrate", .method = HTTP_POST, .handler = motor_calibrate_post},
         {.uri = "/api/motor/move", .method = HTTP_POST, .handler = motor_move_post},

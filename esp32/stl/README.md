@@ -44,7 +44,8 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 | `enclosure_box.stl` | 1 | Box for the ESP32-P4 board, buck converter and motor driver board. |
 | `enclosure_lid.stl` | 1 | Lid with vents, four 3.3 mm holes for the webcam pedestal and a cable hole. The top is flat, so it prints cleanly face down. Holes for the battery holder screws and the battery leads. Printed top face down. |
 | `enclosure_webcam_mount.stl` | 1 | Pedestal that holds the webcam above the optics, aimed along the telescope. Print as exported (front face down), no supports. See below. |
-| `enclosure_battery_holder.stl` | 1 | Holds two 9V batteries flat on top of the lid, terminals toward the back. Print base down, no supports. 4x M3x6 up through the lid. |
+| `enclosure_power_box.stl` + `enclosure_power_cover.stl` | 1 each | Enclosure on the lid for a 4x 18650 holder (76 x 81 mm), two rocker switches and an LED. Uses the 9V holder's four lid holes. Print both as exported, no supports. See below. |
+| `enclosure_battery_holder.stl` | 1 | Older alternative to the power box. Holds two 9V batteries flat on top of the lid, terminals toward the back. Print base down, no supports. 4x M3x6 up through the lid. |
 | `enclosure_insert_plate.stl` | 1 | 42 x 42 x 6 mm plate that screws under the box and traps the M6 insert so the bolt can't pull it out. Print as exported (counterbores up), no supports. See below. |
 | `enclosure_brace.stl` | 1 | Holds the telescope rigidly: screws to the front wall (2x M3 + nuts inside) and to the bottom of both slit block halves (2x M3 through slots). Grooves along the arm let a screwdriver up to 6 mm thick reach both wall screws straight from the front. The box model has no holes for these two: hold the brace in place and drill 3.3 mm through it (14 mm either side of the camera axis, 6.5 mm up from the bottom). |
 | `focus_stand.stl` | 1 (tool) | L-shaped bench stand for focusing the OV9281's own lens. The board screws to the back of a 5 mm upright with the same 4x M2x6 and 28.5 mm pattern as the camera half, and the lens holder pokes through a 26 mm opening, so the whole barrel sticks out the front where you can turn it. Gussets are behind, outside the board. A 1/4"-20 nut trap underneath fits a tripod or camera clamp. Print base down, no supports. Source `src/focus_stand.scad`. |
@@ -58,7 +59,7 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 ## Slit block
 
 - Slit runs vertically. The carrier slides in sideways and is pushed against the closed end of the channel, which sets the slit's position across the dispersion. Pushed home, the slit is centred on the lens bore. The handle stops 0.6 mm short of the block face so it never touches first. Sideways play only moves it along the slit, so reinserting it keeps the wavelength calibration (check it anyway).
-- 4x M3x30 bolts: heads in the hex pockets of the objective half, through both halves, into the telescope half. Other screws: telescope half to camera half 4x M3x10; camera half to wall 4x M3x8 from inside; camera board 4x M2x6; battery holder to lid 4x M3x6 from inside. Don't over-tighten; the carrier must still slide.
+- 4x M3x30 bolts: heads in the hex pockets of the objective half, through both halves, into the telescope half. Other screws: telescope half to camera half 4x M3x10; camera half to wall 4x M3x8 from inside; camera board 4x M2x6; battery holder to lid 4x M3x6 from inside; power box to lid 4x M3x8 from inside (the M3x6 also work). Don't over-tighten; the carrier must still slide.
 - Focus each lens by screwing it in or out, then run a `lens_lock_ring.stl` down its barrel, notches out, and tighten it against the block face. Put the ring on the lens before you screw the lens in. (A metal M12x0.5 lock nut works too, if it is under 16 mm across.)
 
 ![lens lock ring](images/lens_lock_ring.png)
@@ -102,11 +103,25 @@ thickness as the 25 mm grating, so you swap gratings by opening the grating hold
 - **Insert retaining plate** (`enclosure_insert_plate.stl`): goes over the insert, flat face against the box, held by 4x M3x8 self-tapping screws in those pilots. Their heads sit below the face. Don't use M3x10: the pilots are 6 mm deep and the screw would bottom out. Put the M6 bolt through the plate into the insert first to centre it, then tighten the four screws. The bolt needs to be 6 mm longer than without the plate. The insert must be flush with or below the box, and wider than the 6.6 mm bolt hole (`ip_bolt_d`), or the plate can't hold it.
 
 ![insert plate](images/insert_plate.png)
-- **Batteries**: two 9V blocks lie flat in the holder on the back half of the lid, terminals toward the back. Each one presses down past small lips on its front and side walls (the side walls are thin and free at the ends so they flex). To change one, pull off the snap clip, lift the terminal end (the wall there is only 6 mm high) and roll it out. The leads go into the box through a 10 mm hole just behind the holder. The ESP32 vents moved left of the holder.
+- **9V batteries** (replaced by the power box below): two 9V blocks lie flat in the holder on the back half of the lid, terminals toward the back. Each one presses down past small lips on its front and side walls (the side walls are thin and free at the ends so they flex). To change one, pull off the snap clip, lift the terminal end (the wall there is only 6 mm high) and roll it out. The leads go into the box through a 10 mm hole just behind the holder. The ESP32 vents moved left of the holder.
 
 ![battery holder](images/battery_holder.png)
 
 - The box is 70 mm tall with the lid. The lid's corner posts hang from the top (45° taper, prints without supports) so the board's corners fit under them.
+
+## Power box (4x 18650)
+
+![power box](images/power_box.png)
+
+- Screws to the same four lid holes as the 9V holder, from inside the lid, so the lid is not reprinted. Use M3x8 (5 mm of bite) or the old M3x6 (3 mm). It is 115 x 87 mm and stands 41.5 mm above the lid; it overhangs the box by 11 mm on the right and 8 mm at the back.
+- It starts 16 mm behind the webcam pedestal's foot, so the pedestal, its screws and the webcam cable hole stay clear. All four lid corner screws can be reached with it fitted; the rear ones need a screwdriver shaft longer than 45 mm.
+- **18650 holder**: 76 mm across, 81 mm front to back, held by two M3 screws (up to 5 mm into the floor) 57 mm apart on its centre line. Up to 28 mm tall with cells. **Check** that your holes are on the centre line (`hold_hole_sp`).
+- **Switches**: two snap-in rockers, 13.2 x 19.2 mm hole (printed 13.4 x 19.4), 1.6 mm panel. There is 45 mm behind the panel for push-on connectors.
+- **LED**: 5.2 mm hole above the left switch for a 5 mm LED (`led_d`), with a dab of glue behind. The resistor and spare wire go in the bay behind the switches. At 12-16.8 V, 2.2 kohm gives about 5-7 mA.
+- **Power wires** drop through a 6.5 x 14 mm slot in the bay's floor. It is outside the box's right wall, above the power port, and nothing opens into the electronics box: the floor covers the old 10 mm lead hole. Zip-tie the wires to the anchor beside the slot.
+- **Cover**: lay it on about 2 mm to the right, slide it left so its two tabs enter the wall, then fit two M3x8 screws on the right.
+- Channels under the floor lead air from the lid's ESP32 vents out to the left.
+- 18650 cells can deliver very large currents. Put a fuse in the positive lead next to the holder, before the switches.
 
 ## Webcam mount
 

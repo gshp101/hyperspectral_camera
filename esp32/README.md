@@ -600,6 +600,7 @@ API: `POST /api/calibration/optics?objective=6&collimator=12&camera=16&lines=300
    them) and have to be taken again, and the scan window keeps its distance from the frame
    centre, or becomes the whole frame if most of it no longer fits: check it and set it again.
    **Clear: camera orientation** goes back to the menuconfig setting.
+   Every **Clear** button on the page asks for confirmation first.
 
    **Angled telescope arm.** In the printed spectrograph the telescope arm is turned 9.8 degrees
    from the camera, the grating's diffraction angle. With the grating out the light goes straight

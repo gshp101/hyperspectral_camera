@@ -650,8 +650,20 @@ document.getElementById('calWl').onclick = () => calStart('wavelength');
 document.getElementById('calCancel').onclick = () => fetch('/api/calibrate/cancel', {method: 'POST'});
 document.getElementById('slitSet').onclick = () =>
   calPost('/api/calibrate/slit?x=' + encodeURIComponent(document.getElementById('slitX').value));
+// What is lost by each Clear button, for the question asked first.
+const clearLoses = {
+  registration: 'The camera field and the slit line on the viewfinder go too. To get it back, take the registration snapshot again.',
+  slit: 'The slit is then taken to be at the centre of the frame. To get it back, find or set the slit again.',
+  smile: 'To get it back, take the smile shot again.',
+  wavelength: 'To get it back, scan the fluorescent lamp again.',
+  orientation: 'The camera goes back to the built-in orientation setting, and calibrations made in another orientation are ignored. ' +
+    'To get it back, take the registration snapshot again.',
+};
 for (const b of document.querySelectorAll('.calClear'))
-  b.onclick = () => calPost('/api/calibrate/clear?what=' + b.dataset.what);
+  b.onclick = () => {
+    const what = b.dataset.what;
+    if (confirm(`Clear the ${b.textContent} calibration?\n\n${clearLoses[what]}`)) calPost('/api/calibrate/clear?what=' + what);
+  };
 setInterval(refreshCalSteps, 1000);
 refreshCalSteps();
 let lastScanState = '';

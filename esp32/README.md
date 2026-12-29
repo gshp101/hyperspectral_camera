@@ -519,7 +519,7 @@ Each scan writes `hsi/SCAN_nnnnn.hsi` plus overview webcam frames `SCAN_nnnnn_ov
 python3 tools/read_scan.py SCAN_00003.hsi            # summary + RGB preview (SCAN_00003_rgb.png)
 python3 tools/read_scan.py SCAN_00003.hsi --pickle   # SCAN_00003.pkl in the Pi's scan format
 python3 tools/read_scan.py SCAN_00003.hsi --cube     # raw windows as a (frames, h, w) .npy
-python3 tools/read_scan.py SCAN_00003.hsi --hypercube   # SCAN_00003_cube.pkl for viewer.py
+python3 tools/read_scan.py SCAN_00003.hsi --hypercube   # SCAN_00003_cube.pkl for hsview
 ```
 
 The `--pickle` output loads in `databaseUtilities.DataLook` and `viewer.py` unchanged.
@@ -541,7 +541,7 @@ python3 scan_db.py list --since 2026-12-01 --search shelf
 python3 scan_db.py show 12                        # every parameter of scan 12
 python3 scan_db.py comment 12 "cloudy"
 python3 scan_db.py clean                          # sync, then free the scanner's card
-python3 ../../code/viewer.py "$(python3 scan_db.py path 12)"
+python3 scan_db.py view 12                        # open the cube in hsview
 ```
 
 - **On the disk:** `scan_database.db`, a folder per scan below `scans/` (the `.hsi` file, the
@@ -554,8 +554,16 @@ python3 ../../code/viewer.py "$(python3 scan_db.py path 12)"
   card. A scan taken over Wi-Fi is not taken again from the card, or the other way round.
 - **Dates** are the scanner's. If its clock was not set (no internet, and the web page not opened
   since power-up) the download time is used and marked with `?`.
-- **Cubes** have the format of the Pi's `DataLook.asHSI`: rows, columns, bands, with the black
-  level taken off, for `viewer.py`. The registration tells which way up the picture is, and the
+- **Cubes** open in [hsview](https://github.com/gshp101/hyperspectral-viewer), with `view 12` or
+  *File → Open cube*. They have the format of the Pi's `DataLook.asHSI`: rows, columns, bands, with
+  the black level taken off. `view` needs `hsview` on the path (its environment activated), or
+  `--hsview` with its location.
+- **The RGB picture** in the cube is made of the webcam pixels under the viewfinder's slit line, one
+  column per step, with the cube's rows and columns. In hsview, set *Reference* to *Overlay* to
+  lay it over the bands, or to *Show* to see it alone. It lines up with the cube only for scans taken
+  with the registration calibration; `convert` says so when a scan has none. It is black where the
+  slit line runs outside the webcam's picture.
+- **Which way round:** the registration tells which way up the picture is, and the
   last frame is on the left as on the Pi. If yours come out mirrored or upside down, run
   `scan_db.py init --flip-columns` (or `--flip-rows`) once, then `scan_db.py convert 12` for the ones
   already made. Colour scans (HQ camera) are converted with plain RGB-to-grey weights, not the

@@ -9,7 +9,8 @@ into hyperspectral cubes. The ESP32 counterpart of code/CameraPi/databaseUtiliti
     python3 scan_db.py show 12                   # everything known about scan 12
     python3 scan_db.py comment 12 "cloudy"       # add to the comment (--replace to replace it)
     python3 scan_db.py convert 12                # make the cube again
-    python3 scan_db.py path 12                   # the cube's file name, for viewer.py
+    python3 scan_db.py view 12                   # open the cube in hsview
+    python3 scan_db.py path 12                   # the cube's file name
     python3 scan_db.py delete 12                 # delete the files, keep the database row
     python3 scan_db.py clean                     # sync, then delete the synced scans from the scanner
 
@@ -18,7 +19,7 @@ On the disk:
     scans/00012_SCAN_00003/               one folder per scan:
         SCAN_00003.hsi                    the file the scanner recorded
         SCAN_00003_ov0.jpg ...            webcam overview pictures
-        SCAN_00003_cube.pkl               hypercube for viewer.py
+        SCAN_00003_cube.pkl               hypercube, with the RGB picture as its overlay
         SCAN_00003_rgb.png                RGB picture of what was scanned
     backups/                              the last 7 copies of the database
 
@@ -36,6 +37,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 import urllib.error
@@ -305,7 +307,8 @@ class ScanDB:
         cube = base + '_cube.pkl'
         part = os.path.join(folder, cube + '.part')
         try:
-            shape, rgb = ScanFile(os.path.join(folder, r['name'])).write_hypercube(part, flip_rows, flip_columns)
+            scan = ScanFile(os.path.join(folder, r['name']))
+            shape, rgb = scan.write_hypercube(part, flip_rows, flip_columns)
             os.replace(part, os.path.join(folder, cube))
         except (ValueError, KeyError, OSError) as e:
             raise Error('scan %d could not be converted: %s' % (iden, e))
@@ -321,6 +324,9 @@ class ScanDB:
             self.db.execute('UPDATE scans SET cube_file = ?, cube_rows = ?, cube_columns = ?, cube_bands = ?, '
                             'cube_made_at = ? WHERE id = ?', (cube,) + shape + (now(), iden))
         wl = '' if r['wavelength_min_nm'] is None else ', %.0f to %.0f nm' % (r['wavelength_min_nm'], r['wavelength_max_nm'])
+        if scan.header.get('line') != 'registered':
+            print('  scan %d was taken without the registration calibration: its RGB picture is the webcam\'s whole '
+                  'centre column stretched to the cube, so the two do not line up' % iden)
         print('  scan %d: cube with %d rows, %d columns, %d bands%s' % ((iden,) + shape + (wl,)))
 
 
@@ -559,13 +565,26 @@ def cmd_convert(args):
     return failed
 
 
-def cmd_path(args):
-    db = open_db(args)
-    r = db.row(args.id)
-    name = r['name'] if args.raw else r['cube_file']
+def scan_path(db, iden, raw=False):
+    r = db.row(iden)
+    name = r['name'] if raw else r['cube_file']
     if r['deleted_at'] or not name:
-        raise Error('scan %d %s' % (args.id, 'was deleted' if r['deleted_at'] else 'has no cube yet (scan_db.py convert %d)' % args.id))
-    print(os.path.join(db.folder(r), name))
+        raise Error('scan %d %s' % (iden, 'was deleted' if r['deleted_at'] else 'has no cube yet (scan_db.py convert %d)' % iden))
+    return os.path.join(db.folder(r), name)
+
+
+def cmd_path(args):
+    print(scan_path(open_db(args), args.id, args.raw))
+
+
+def cmd_view(args):
+    # hsview guesses which axis holds the bands, and guesses wrong for a cube with fewer rows
+    # than both columns and bands, so tell it.
+    try:
+        subprocess.Popen([os.path.expanduser(args.hsview), scan_path(open_db(args), args.id), '--band-axis', '2'])
+    except FileNotFoundError:
+        raise Error('hsview was not found. Install it (https://github.com/gshp101/hyperspectral-viewer), activate its '
+                    'environment, or give its path with --hsview')
 
 
 def cmd_delete(args):
@@ -638,6 +657,9 @@ def main(argv=None):
     p = command('convert', cmd_convert, 'Make hypercubes (without ids: for every scan that has none).')
     p.add_argument('ids', type=int, nargs='*')
     flips(p, 'instead of what init saved: ')
+    p = command('view', cmd_view, "Open a scan's hypercube in hsview.")
+    p.add_argument('id', type=int)
+    p.add_argument('--hsview', default='hsview', help='the viewer\'s command, such as ~/viewer/.venv/bin/hsview')
     p = command('path', cmd_path, "Print the name of a scan's hypercube file.")
     p.add_argument('id', type=int)
     p.add_argument('--raw', action='store_true', help='the .hsi file instead')

@@ -4,6 +4,13 @@
     python3 read_scan.py SCAN_00003.hsi                # summary and RGB preview PNG
     python3 read_scan.py SCAN_00003.hsi --pickle       # also write SCAN_00003.pkl in the Pi format
     python3 read_scan.py SCAN_00003.hsi --cube         # also write the raw window stack as .npy
+    python3 read_scan.py SCAN_00003.hsi --hypercube    # also write SCAN_00003_cube.pkl for viewer.py
+
+scan_db.py downloads scans, keeps them in a database and makes the hypercubes in one go.
+
+The --hypercube output is what DataLook.asHSI made on the Pi, ready for viewer.py: a pickled dict
+with 'ref' (rows, columns, bands; the picture the right way up, black level taken off), 'lbl' (the
+webcam's RGB picture, same rows and columns) and 'wavelengths' (nm per band, when calibrated).
 
 The --pickle output has the same layout as the Pi's scan files (info dict, one dict
 per frame with 'frameLine', 'picam', 'metadata', 'angle', 'frame', 'time', then the
@@ -33,6 +40,7 @@ import argparse
 import glob
 import io
 import json
+import mmap
 import os
 import pickle
 import struct
@@ -42,11 +50,28 @@ import numpy as np
 FRAME_HEADER = struct.Struct('<4sIfIIHHHH')
 
 
+def debayer(raw, pattern):
+    """Bilinear demosaic of a (h, w) float window; pattern like 'RGGB'. Returns (h, w, 3) RGB."""
+    def spread(a):
+        p = np.pad(a, 1)
+        p = p[:-2] + 2 * p[1:-1] + p[2:]
+        return p[:, :-2] + 2 * p[:, 1:-1] + p[:, 2:]
+    out = np.empty(raw.shape + (3,), np.float32)
+    for k, colour in enumerate('RGB'):
+        mask = np.zeros(raw.shape, np.float32)
+        for i, c in enumerate(pattern.upper()):
+            if c == colour:
+                mask[i // 2::2, i % 2::2] = 1
+        full = spread(raw * mask) / spread(mask)
+        out[:, :, k] = np.where(mask > 0, raw, full)
+    return out
+
+
 class ScanFile:
     def __init__(self, path):
         self.path = path
-        with open(path, 'rb') as f:
-            data = f.read()
+        with open(path, 'rb') as f:   # mapped, not read: a full-frame scan is several GB
+            data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
         if data[:8] != b'HSISCAN1':
             raise ValueError('%s is not an ESP32 scan file' % path)
         (n,) = struct.unpack_from('<I', data, 8)
@@ -121,6 +146,54 @@ class ScanFile:
         """All raw windows stacked: (frames, h, w) uint16."""
         return np.stack([self[i]['picam'] for i in range(len(self))])
 
+    def rows_upside_down(self):
+        """True when window row 0 is the bottom of the scene. The registration tells; without one
+        the HQ camera is taken to be mounted as on the Pi (upside down behind the telescope)."""
+        reg = self.header.get('registration')
+        if reg and 'first_row' in reg:
+            return reg['first_row'][1] > reg['last_row'][1]
+        return self.sensor() == 'imx477'
+
+    def hypercube(self, flip_rows=False, flip_columns=False):
+        """(cube, rgb, wavelengths): cube float32 (rows, columns, bands), rgb uint8 (rows, columns, 3),
+        wavelengths in nm (ascending) or None. As on the Pi, the last frame is the leftmost column.
+        flip_rows and flip_columns turn the picture over from what was worked out here."""
+        n = len(self)
+        if n == 0:
+            raise ValueError('the scan has no frames')
+        wl = self.wavelengths()
+        rows = slice(None, None, -1 if self.rows_upside_down() != bool(flip_rows) else 1)
+        bands = slice(None, None, -1 if wl is not None and wl[0] > wl[-1] else 1)
+        black = self.header.get('black_level', 256)
+        registered = self.header.get('line') == 'registered'
+        h, w = self[0]['picam'].shape
+        cube = np.empty((h, n, w), np.float32)
+        lines = np.empty((len(self[0]['frameLine']), n, 3), np.uint8)
+        for i, d in enumerate(self):
+            img = d['picam'].astype(np.float32) - black
+            if not self.mono():
+                img = debayer(img, self.header.get('bayer', 'RGGB')) @ np.array([0.2989, 0.5870, 0.1140], np.float32)
+            col = i if flip_columns else n - 1 - i
+            cube[:, col, :] = img[rows, bands]
+            # A registered line follows the window rows; the centre column is always top to bottom.
+            lines[:, col] = d['frameLine'][rows if registered else slice(None)]
+        if len(lines) != h:
+            lines = lines[np.linspace(0, len(lines) - 1, h).round().astype(int)]
+        return cube, lines, None if wl is None else wl[bands].copy()
+
+    def write_hypercube(self, out_path, flip_rows=False, flip_columns=False):
+        """Writes the viewer.py pickle and returns (cube shape, rgb). Rows and columns are padded with
+        zeros to a multiple of 16, which the viewer needs."""
+        cube, rgb, wl = self.hypercube(flip_rows, flip_columns)
+        pad = [(0, -cube.shape[0] % 16), (0, -cube.shape[1] % 16), (0, 0)]
+        out = {'ref': np.pad(cube, pad), 'lbl': np.pad(rgb, pad),
+               'scan_info': {'header': self.header, 'footer': self.footer, 'size': cube.shape[:2]}}
+        if wl is not None:
+            out['wavelengths'] = wl
+        with open(out_path, 'wb') as f:
+            pickle.dump(out, f, pickle.HIGHEST_PROTOCOL)
+        return cube.shape, rgb
+
     def write_pi_pickle(self, out_path):
         overview = []
         try:
@@ -150,6 +223,7 @@ def main():
     ap.add_argument('scan')
     ap.add_argument('--pickle', action='store_true', help='write a Pi-format .pkl next to the scan')
     ap.add_argument('--cube', action='store_true', help='write the raw window stack as .npy')
+    ap.add_argument('--hypercube', action='store_true', help='write a hypercube .pkl for viewer.py')
     args = ap.parse_args()
 
     scan = ScanFile(args.scan)
@@ -188,6 +262,9 @@ def main():
     if args.cube:
         np.save(base + '_cube.npy', scan.cube())
         print('wrote', base + '_cube.npy')
+    if args.hypercube:
+        shape, _ = scan.write_hypercube(base + '_cube.pkl')
+        print('wrote %s_cube.pkl: %d rows, %d columns, %d bands' % ((base,) + shape))
     if args.pickle:
         scan.write_pi_pickle(base + '.pkl')
         print('wrote', base + '.pkl')

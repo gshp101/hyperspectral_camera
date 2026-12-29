@@ -63,6 +63,14 @@ class FakeScanner(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def do_DELETE(self):
+        s, n = self.server, self.path[7:]
+        s.requests.append('DELETE ' + n)
+        code = 405 if s.old_firmware else 403 if not n.startswith('SCAN_') else 200 if s.files.pop(n, None) is not None else 404
+        self.send_response(code)
+        self.send_header('Content-Length', '0')
+        self.end_headers()
+
     def do_GET(self):
         s = self.server
         s.requests.append(self.path)
@@ -100,6 +108,7 @@ class ScanDbTest(unittest.TestCase):
         self.disk = os.path.join(tmp.name, 'disk')
         scan_db.CONFIG = os.path.join(tmp.name, 'config.json')
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakeScanner)
+        self.server.old_firmware = False
         self.server.state, self.server.break_off, self.server.requests = 'idle', 0, []
         self.server.files = {
             'SCAN_00003.hsi': scan_bytes(), 'SCAN_00003_ov0.jpg': b'jpeg', 'IMG_00001.r10': b'x', 'calibration.json': b'{}',
@@ -231,6 +240,52 @@ class ScanDbTest(unittest.TestCase):
         self.assertEqual((len(self.rows()), len(self.downloads())), (1, 1))
         self.assertNotIn('SCAN_00003', self.run_cmd('list')[1])
         self.assertIn('deleted', self.run_cmd('list', '--all')[1])
+
+    def test_clean_deletes_only_scans(self):
+        before = dict(self.server.files)
+        code, out = self.run_cmd('clean', '--dry-run', '--yes')
+        self.assertEqual((code, self.server.files), (0, before), out)
+        code, out = self.run_cmd('clean', '--yes')          # syncs first
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted(self.server.files), ['IMG_00001.r10', 'calibration.json', 'index.csv'])
+        path = os.path.join(self.disk, self.rows()[0]['folder'], 'SCAN_00003.hsi')
+        with open(path, 'rb') as f:
+            self.assertEqual(f.read(), before['SCAN_00003.hsi'])
+        self.assertIn('nothing to delete', self.run_cmd('clean', '--yes')[1])
+
+    def test_clean_asks(self):
+        stdin, sys.stdin = sys.stdin, io.StringIO('\n')
+        self.addCleanup(setattr, sys, 'stdin', stdin)
+        self.assertIn('nothing deleted', self.run_cmd('clean')[1])
+        self.assertIn('SCAN_00003.hsi', self.server.files)
+
+    def test_clean_keeps_what_is_not_safe(self):
+        def kept(why, *args):
+            out = self.run_cmd('clean', '--yes', *args)[1]
+            self.assertIn(why, out)
+            self.assertIn('SCAN_00003.hsi', self.server.files)
+            self.assertIn('SCAN_00003_ov0.jpg', self.server.files)
+        good = self.server.files['SCAN_00003.hsi']
+        self.server.break_off = 3                           # sync fails
+        kept('not in the database')
+        self.run_cmd('sync')
+        self.server.files['SCAN_00003.hsi'] = good.replace(b'bookshelf', b'bookstore')  # same name, size and index row
+        kept('not the same scan')
+        self.server.files['SCAN_00003.hsi'] = good
+        path = os.path.join(self.disk, self.rows()[0]['folder'], 'SCAN_00003.hsi')
+        with open(path, 'r+b') as f:
+            f.seek(-1, 2)
+            f.write(b'!')
+        kept('missing or damaged')
+        self.server.old_firmware = True
+        with open(path, 'wb') as f:
+            f.write(good)
+        kept('firmware cannot delete')
+        self.server.old_firmware = False
+        self.run_cmd('delete', '1', '--yes')
+        kept('last copy')
+        self.run_cmd('clean', '--yes', '--deleted-too')
+        self.assertNotIn('SCAN_00003.hsi', self.server.files)
 
     def test_debayer(self):
         flat = np.zeros((6, 8), np.float32)

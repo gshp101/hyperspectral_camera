@@ -529,7 +529,7 @@ Its raw windows are uint16 rather than int64, which DataLook handles the same wa
 
 `tools/scan_db.py` runs on the computer and does what `databaseUtilities.py` did for the Pi:
 it downloads the scans the computer does not have yet, records them in a SQLite database and
-converts them to hypercubes, all on one disk. It needs no change to the scanner's firmware.
+converts them to hypercubes, all on one disk. Only `clean` needs firmware as new as the tool.
 
 ```sh
 python3 -m pip install numpy pillow               # once
@@ -540,6 +540,7 @@ python3 scan_db.py import /Volumes/CARD           # or from the SD card in a car
 python3 scan_db.py list --since 2026-12-01 --search shelf
 python3 scan_db.py show 12                        # every parameter of scan 12
 python3 scan_db.py comment 12 "cloudy"
+python3 scan_db.py clean                          # sync, then free the scanner's card
 python3 ../../code/viewer.py "$(python3 scan_db.py path 12)"
 ```
 
@@ -562,7 +563,12 @@ python3 ../../code/viewer.py "$(python3 scan_db.py path 12)"
 - **Room:** a cube takes about twice the space of its scan. `sync --no-cube` leaves them out and
   `convert` makes them later.
 - `delete 12` removes the files from the disk after asking, and keeps the row so that `sync` does
-  not fetch the scan again. Nothing is ever deleted on the scanner.
+  not fetch the scan again. The scanner's card is not touched.
+- `clean` syncs, checks that each scan's copy on the disk is undamaged and is the same scan as
+  on the card, lists them, asks, and deletes them and their overview pictures from the card. Scans
+  that fail a check stay, and so do single captures, calibration files and `index.csv`. A scan you
+  removed with `delete` stays too, as the last copy, unless you add `--deleted-too`. `--dry-run`
+  only says what would go, without syncing or deleting.
 - Single captures (`IMG_nnnnn`) and calibration shots are not taken in.
 - `sync` refuses while a scan is running, and the scanner's web page may not answer during a
   download.
@@ -866,7 +872,7 @@ point, password `hyperspectral`, and browse to http://192.168.4.1/).
 - Files can be downloaded from the page, or read straight off the card.
 
 HTTP API: `GET /api/status`, `GET /api/capture?exposure=66666&gain=1.0&pattern=0&comment=...`,
-`GET /api/files`, `GET /files/<name>`, `POST /api/time?epoch_ms=...`,
+`GET /api/files`, `GET /files/<name>`, `DELETE /files/<name>` (`SCAN_` files only), `POST /api/time?epoch_ms=...`,
 `GET /api/motor/status`, `POST /api/motor/calibrate`, `POST /api/motor/move?angle=-45`,
 `POST /api/motor/sleep`, `GET /api/camera/preview?exposure=66666&gain=1.0&pattern=0&zoom=0` (one
 frame as a BMP, debayered and shrunk 4x or with `zoom=1` the centre at full resolution;

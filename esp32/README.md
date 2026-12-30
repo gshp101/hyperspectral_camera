@@ -392,7 +392,8 @@ A switch picks how the scanner does Wi-Fi when it powers up:
 
 Wire a plain on/off switch between **GPIO32** and **GND**. The pin uses the P4's internal
 pull-up, so no resistor is needed. Don't connect the switch to 3.3 V or 5 V. The firmware uses
-GPIO32 for nothing else. Find it by the number printed next to the header, or pick another pin under menuconfig -> Hyperspectral scanner -> Wi-Fi -> Hub mode switch GPIO (-1 turns the
+GPIO32 for nothing else. On the ESP32-P4-WIFI6-DEV-KIT it is pin 26 of the 40-pin header, and the
+pin beside it in the same row (25) is GND. On other boards go by the printed number, or pick another pin under menuconfig -> Hyperspectral scanner -> Wi-Fi -> Hub mode switch GPIO (-1 turns the
 switch off). "Hub mode when the switch is closed" can be unticked to swap the sense.
 
 The switch is read only at boot, so flip it and then press reset. In station mode the scanner

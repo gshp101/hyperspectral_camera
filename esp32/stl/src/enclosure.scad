@@ -5,7 +5,9 @@
 //
 //   box   print open side up
 //   lid   print flat; 4x M3 screws into the corner posts
-//   battery  holder for two 9V batteries, print base down; 4x M3x6 up through the lid
+//   power_box, power_cover   enclosure for a 4x 18650 holder, two switches and an LED; screws to
+//            the same four lid holes as the 9V holder. Print the box base down, the cover as exported
+//   battery  older holder for two 9V batteries, print base down; 4x M3x6 up through the lid
 //   insert_plate  screws under the box to trap the M6 insert, print counterbores up (as exported)
 //   webcam   pedestal for the webcam, print front face down (as exported)
 // Export one part:  openscad -D 'part="box"' -o enclosure_box.stl enclosure.scad
@@ -17,7 +19,7 @@ include <common.scad>
 use <grating_holder.scad>
 use <slit_sandwich.scad>
 
-part = "assembly";   // box | lid | brace | battery | webcam | insert_plate | assembly | exploded | open (no lid)
+part = "assembly";   // box | lid | brace | power_box | power_cover | battery | webcam | insert_plate | assembly | exploded | open (no lid)
 
 wall  = 3;
 floor_t = 3;
@@ -132,6 +134,47 @@ bat_pos      = [out_w - 4 - bat_size[0], 58];      // holder front-left corner o
 bat_screws   = [[7, 7], [bat_size[0] - 7, 7], [7, bat_size[1] - 7], [bat_size[0] - 7, bat_size[1] - 7]];
 bat_wire_d   = 10;      // hole in the lid for the battery leads, behind the holder
 bat_wire_pos = [bat_pos[0] + bat_size[0]/2, bat_pos[1] + bat_size[1] + 12];
+
+/* ---- power box on the lid: a 4x 18650 holder, two rocker switches and an LED ----
+   Uses the four screw holes of the 9V holder, so the lid doesn't change. The right-hand bay
+   has the switches and LED in its front wall and hangs over the box's side; the power
+   wires drop out through its floor there, outside the electronics box.
+   All positions are from the power box's own front-left corner unless noted. */
+pb_pos       = [14, 58];        // that corner on the lid (outside coords); clears the lid's corner screws
+pb_wall      = 2.5;
+pb_floor     = 6;
+pb_h         = 39;              // top of the walls
+pb_cover_t   = 2.5;
+hold_size    = [76, 81];        // 18650 holder, across (cells run this way) x front to back (Joe)
+hold_h       = 22;              // holder with cells, preview only (CHECK; up to 28 fits)
+hold_clear   = 1;               // total
+hold_hole_sp = 57;              // the holder's two screw holes, front to back, on its centre line
+hold_pilot_h = 5;               // pilot depth from the floor's top
+bay_in       = [33, 59];        // switch bay, inside
+pb_in        = [hold_size[0] + hold_clear, hold_size[1] + hold_clear];
+bay_x        = pb_wall + pb_in[0];                       // bay's inside left edge
+pb_size      = [bay_x + bay_in[0] + pb_wall, pb_in[1] + 2*pb_wall];
+bay_out_y    = bay_in[1] + 2*pb_wall;                    // the bay stops short of the rear lid screw
+sw_hole      = [13.4, 19.4];    // mounting hole 13.2 x 19.2 (switch drawing) + print allowance
+sw_bezel     = [15, 21];
+sw_panel     = 1.6;             // wall thickness where the switches snap in
+sw_x         = [bay_x + bay_in[0]/2 - 8.25, bay_x + bay_in[0]/2 + 8.25];
+sw_z         = 17.5;
+led_d        = 5.2;             // 5 mm LED; use 3.2 for a 3 mm one
+led_pos      = [sw_x[0], 33.5]; // x, z: above the left switch
+pb_exit      = [6.5, 14];       // power wire slot in the bay floor
+pb_exit_pos  = [bay_x + bay_in[0] - 0.75 - pb_exit[0]/2, 45];
+pb_tie_pos   = [pb_exit_pos[0] - 11, pb_exit_pos[1]];   // zip tie anchor beside the slot
+// spare way into the electronics box: a hole over the lid's lead hole, under the 18650
+// holder, with a channel in the floor that brings the wires out in the bay
+pb_lead_pos  = [bat_wire_pos[0] - pb_pos[0], bat_wire_pos[1] - pb_pos[1]];
+pb_lead_end  = [bay_x + 5, 52];
+pb_lead_w    = 9;
+pb_lead_t    = 1.2;             // floor left under the channel
+pb_post      = 7;
+pb_posts     = [ for (y=[pb_wall, pb_wall + bay_in[1] - pb_post]) [bay_x + bay_in[0] - pb_post, y] ];   // cover screws
+pb_tabs_y    = [14, 66];        // cover tabs in the left wall
+pb_tab_w     = 12;
 
 /* ---- mounting holes under the box ---- */
 base_holes = [[-15,-15], [15,-15], [-15,15], [15,15]];   // M3, around the box centre
@@ -295,6 +338,86 @@ module batteries() {
             cube(bat);
 }
 
+// outline of the power box, shrunk by i all round
+module pb_outline(i=0) {
+    translate([i, i]) square([bay_x + pb_wall - 2*i, pb_size[1] - 2*i]);
+    translate([i, i]) square([pb_size[0] - 2*i, bay_out_y - 2*i]);
+}
+module pb_round(r=2.5) { offset(r) offset(-r) pb_outline(); }
+
+module power_box() {
+    difference() {
+        union() {
+            difference() {
+                linear_extrude(pb_h, convexity=6) pb_round();
+                translate([0, 0, pb_floor]) linear_extrude(pb_h) pb_outline(pb_wall);
+            }
+            // cover screw posts hang from the top corners of the bay (45 deg, no supports)
+            for (i=[0,1]) hull() {
+                translate([pb_posts[i][0], pb_posts[i][1], pb_h - 6]) cube([pb_post + eps, pb_post, 6]);
+                translate([pb_posts[i][0] + pb_post, pb_posts[i][1] + i*(pb_post - eps), pb_h - 6 - pb_post]) cube(eps);
+            }
+            // stops that keep the holder out of the bay
+            for (y=[22, 36]) translate([bay_x, y, pb_floor - eps]) cube([1.5, 8, 8]);
+            // zip tie anchor for the power wires
+            translate([pb_tie_pos[0] - 3, pb_tie_pos[1] - 6, pb_floor - eps]) cube([6, 12, 5]);
+        }
+        translate([pb_tie_pos[0] - 4, pb_tie_pos[1] - 3, pb_floor]) cube([8, 6, 2.4]);
+        // switches and LED, in a thinner patch of the front wall
+        translate([bay_x, sw_panel, pb_floor]) cube([bay_in[0], pb_wall, sw_z + sw_bezel[1]/2 + 0.5 - pb_floor]);
+        for (x=sw_x) translate([x - sw_hole[0]/2, -1, sw_z - sw_hole[1]/2]) cube([sw_hole[0], pb_wall + 2, sw_hole[1]]);
+        translate([led_pos[0], -1, led_pos[1]]) rotate([-90, 0, 0]) cylinder(d=led_d, h=pb_wall + 2, $fn=48);
+        // power wires: straight down, outside the electronics box
+        hull() for (s=[-1,1]) translate([pb_exit_pos[0], pb_exit_pos[1] + s*(pb_exit[1] - pb_exit[0])/2, -1])
+            cylinder(d=pb_exit[0], h=pb_floor + 2, $fn=48);
+        // spare wire hole and its channel
+        translate([pb_lead_pos[0], pb_lead_pos[1], -1]) cylinder(d=bat_wire_d, h=pb_floor + 2, $fn=48);
+        hull() for (p=[pb_lead_pos, pb_lead_end]) translate([p[0], p[1], pb_lead_t]) cylinder(d=pb_lead_w, h=pb_floor - pb_lead_t + eps, $fn=48);
+        // the 9V holder's screw positions, from below
+        for (p=bat_screws) translate([bat_pos[0] - pb_pos[0] + p[0], bat_pos[1] - pb_pos[1] + p[1], -eps])
+            cylinder(d=m3_pilot, h=pb_floor - 0.8, $fn=24);
+        // the 18650 holder's two screws, from above
+        for (s=[-1,1]) translate([pb_wall + pb_in[0]/2, pb_wall + pb_in[1]/2 + s*hold_hole_sp/2, pb_floor - hold_pilot_h])
+            cylinder(d=m3_pilot, h=hold_pilot_h + 1, $fn=24);
+        // channels under the floor, out through the left side, so the lid's ESP32 vents still breathe
+        for (y=[15:11:48]) translate([-1, y, -eps]) cube([33, 8, 3.2]);
+        // vents in the back wall
+        for (x=[12:6:pb_in[0] - 8]) translate([x, pb_size[1] - pb_wall - 1, 12]) cube([2.5, pb_wall + 2, 20]);
+        // cover screws and tab slots
+        for (p=pb_posts) translate([p[0] + pb_post/2, p[1] + pb_post/2, pb_h - 7]) cylinder(d=m3_pilot, h=8, $fn=24);
+        for (y=pb_tabs_y) translate([pb_wall, y + pb_tab_w + 0.4, pb_h]) rotate([90, 0, 0]) linear_extrude(pb_tab_w + 0.8)
+            polygon([[0.1, -2.1], [0, -2.1], [-2.6, -4.7], [-2.6, -5.5], [0.1, -5.5]]);
+    }
+}
+// cover, in place on the power box: lay it on 2 mm to the right, slide it left, two M3x8
+module power_cover() {
+    translate([0, 0, pb_h]) difference() {
+        union() {
+            linear_extrude(pb_cover_t) pb_round();
+            for (y=pb_tabs_y) translate([pb_wall, y + pb_tab_w, 0]) rotate([90, 0, 0]) linear_extrude(pb_tab_w)
+                polygon([[0.3, eps], [3.3, eps], [3.3, -5], [-1.8, -5], [-1.8, -4.4], [0.3, -2.3]]);
+        }
+        for (p=pb_posts) translate([p[0] + pb_post/2, p[1] + pb_post/2, -1]) cylinder(d=m3_clear, h=10, $fn=24);
+    }
+}
+// contents for the preview and the clearance checks
+module power_holder() translate([pb_wall + hold_clear/2, pb_wall + hold_clear/2, pb_floor]) {
+    color("black") cube([hold_size[0], hold_size[1], 8]);
+    for (i=[0:3]) color("royalblue") translate([5.5, 11.2 + i*19.5, hold_h - 9.2]) rotate([0, 90, 0]) cylinder(d=18.4, h=65);
+}
+module power_switches(wires=20) for (x=sw_x) translate([x, 0, sw_z]) {
+    color("black") translate([-sw_bezel[0]/2, -2, -sw_bezel[1]/2]) cube([sw_bezel[0], 2, sw_bezel[1]]);
+    color("dimgray") translate([-5, -2, 0]) rotate([12, 0, 0]) translate([0, -2.5, -7.5]) cube([10, 4, 15]);
+    color("black") translate([-6.35, 0, -9.4]) cube([12.7, 13.2, 18.8]);
+    for (z=[0, 7.1]) color("silver") translate([-2.4, 13.2, z - 0.3]) cube([4.8, 8.2, 0.6]);
+    for (z=[0, 7.1]) color("red") translate([-3, 14.5, z - 1.5]) cube([6, wires, 3]);   // push-on connectors
+}
+module power_led() color("red") translate([led_pos[0], 0, led_pos[1]]) rotate([90, 0, 0]) {
+    translate([0, 0, -sw_panel]) cylinder(d=5, h=6);
+    translate([0, 0, 4.4]) sphere(d=5);
+    translate([0, 0, -pb_wall - 1]) cylinder(d=5.9, h=1);
+}
+
 // webcam pedestal; origin at the foot centre, on the lid, front toward -Y
 module webcam_mount() {
     d  = cam_pad[1] - wc_foot_clear;
@@ -414,6 +537,9 @@ module brace() {
 if (part == "brace") brace();
 if (part == "box") box();
 if (part == "battery") battery_holder();
+if (part == "power_box") power_box();
+if (part == "power_cover") translate([0, pb_size[1], pb_h + pb_cover_t]) rotate([180, 0, 0]) power_cover();   // printed top face down
+if (part == "power_open") { color("darkslategray") power_box(); power_holder(); power_switches(); power_led(); }
 if (part == "insert_plate") insert_plate();   // printed box side down
 if (part == "webcam") translate([0, 0, (cam_pad[1] - wc_foot_clear)/2]) rotate([90, 0, 0]) webcam_mount();   // printed front face down
 if (part == "lid") translate([0, out_d, out_h + lid_t]) rotate([180, 0, 0]) lid();   // printed top face down
@@ -422,8 +548,11 @@ if (part == "assembly" || part == "exploded") {
     e = part == "exploded" ? 1 : 0;
     color("dimgray", 0.9) box();
     translate([0, 0, e*40]) { color("slategray", 0.9) lid();
-        translate([bat_pos[0], bat_pos[1], out_h + lid_t + e*20]) color("darkslategray") battery_holder();
-        translate([0, 0, e*20]) batteries();
+        translate([pb_pos[0], pb_pos[1], out_h + lid_t + e*20]) {
+            color("darkslategray") power_box();
+            power_switches(); power_led();
+            translate([0, 0, e*15]) power_holder();
+            translate([0, 0, e*50]) color("darkslategray") power_cover(); }
         translate([cam_pad_pos[0], cam_pad_pos[1], out_h + lid_t + e*20]) {
             color("darkorange") webcam_mount();
             translate([0, 0, e*15]) color("gray") webcam(); } }

@@ -16,6 +16,18 @@ menu "Hyperspectral scanner"
             default y
             help
                 Untick to make an open switch (pin high) select hub mode instead.
+        config HSI_WIFI_LED_GPIO
+            int "Wi-Fi status LED GPIO (-1 for no LED)"
+            default 33
+            help
+                Blinks while the network is being set up, stays on when the scanner
+                runs as a hub, and is off when it has joined a network. Wire the LED
+                with a series resistor (330 ohm) between this pin and GND.
+        config HSI_WIFI_LED_ACTIVE_HIGH
+            bool "LED lights when the pin is high (LED wired to GND)"
+            default y
+            help
+                Untick if the LED is wired between 3.3 V and the pin instead.
         config HSI_WIFI_SSID
             string "Network to join (leave empty to always run as a hub)"
             default ""

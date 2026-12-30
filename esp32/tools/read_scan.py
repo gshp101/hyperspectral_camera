@@ -147,6 +147,25 @@ class ScanFile:
         """All raw windows stacked: (frames, h, w) uint16."""
         return np.stack([self[i]['picam'] for i in range(len(self))])
 
+    def problems(self):
+        """What makes this scan less than it could be, one line each."""
+        out, h, n = [], self.header, len(self)
+        if not self.footer.get('success'):
+            total = self.footer.get('frames_expected') or (
+                int(h['angle'] / h['deg_per_step']) + 1 if h.get('deg_per_step') else 0)
+            why = 'cancelled' if self.footer.get('cancelled') else self.footer.get('error') or 'reason not recorded'
+            text = 'the scan stopped early (%s): %d of %d frames' % (why, n, total)
+            if n:
+                text += ', only %+.1f to %+.1f of %+.1f to %+.1f degrees' % (
+                    self[0]['angle'], self[n - 1]['angle'], h['angle'] / 2, -h['angle'] / 2)
+            out.append(text)
+        if not h.get('wavelength'):
+            out.append('no wavelengths: the scanner had no lamp calibration for its present set-up when this was scanned')
+        if h.get('line') != 'registered':
+            out.append("the RGB picture does not line up with the cube: it is the webcam's whole centre column, "
+                       'stretched, because the scan was taken without the registration calibration')
+        return out
+
     def rows_upside_down(self):
         """True when window row 0 is the bottom of the scene. The registration tells; without one
         the HQ camera is taken to be mounted as on the Pi (upside down behind the telescope)."""
@@ -243,6 +262,8 @@ def main():
             o['objective_mm'], o['collimator_mm'], o['camera_mm'], o['grating_lines_per_mm'], o['grating_tilt_deg'],
             o['arm_angle_deg'],
             '; estimated from a calibration with other optics: ' + ', '.join(est) if est else ''))
+    for text in scan.problems():
+        print('NOTE: ' + text)
     wl = scan.wavelengths()
     if wl is not None:
         print('wavelength: %.1f to %.1f nm across the window (%s)%s' % (

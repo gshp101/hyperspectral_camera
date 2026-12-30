@@ -324,9 +324,8 @@ class ScanDB:
             self.db.execute('UPDATE scans SET cube_file = ?, cube_rows = ?, cube_columns = ?, cube_bands = ?, '
                             'cube_made_at = ? WHERE id = ?', (cube,) + shape + (now(), iden))
         wl = '' if r['wavelength_min_nm'] is None else ', %.0f to %.0f nm' % (r['wavelength_min_nm'], r['wavelength_max_nm'])
-        if scan.header.get('line') != 'registered':
-            print('  scan %d was taken without the registration calibration: its RGB picture is the webcam\'s whole '
-                  'centre column stretched to the cube, so the two do not line up' % iden)
+        for text in scan.problems():
+            print('  scan %d: NOTE: %s' % (iden, text))
         print('  scan %d: cube with %d rows, %d columns, %d bands%s' % ((iden,) + shape + (wl,)))
 
 
@@ -535,6 +534,10 @@ def cmd_show(args):
         if k not in ('header_json', 'footer_json', 'folder') and r[k] is not None:
             print('%-18s %s' % (k, r[k]))
     print('%-18s %s' % ('folder', db.folder(r)))
+    raw = os.path.join(db.folder(r), r['name'])
+    if r['frames'] and os.path.isfile(raw):
+        for text in ScanFile(raw).problems():
+            print('%-18s %s' % ('NOTE', text))
     if r['header_json']:
         print('recorded by the scanner:')
         print(json.dumps(json.loads(r['header_json']), indent=1))

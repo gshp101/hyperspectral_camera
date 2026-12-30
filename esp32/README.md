@@ -545,6 +545,10 @@ calibrates the motor first. It then moves to +45 degrees and, at each 1/16 step 
 3. writes both to the card,
 4. steps the motor.
 
+A late or damaged webcam picture only repeats the line of the step before; ten in a row stop the
+scan. The end of the file records why a scan stopped early, and `read_scan.py` and `scan_db.py`
+(`sync`, `convert`, `show`) say so, as they do when a scan has no wavelength calibration.
+
 Afterwards it returns to 0. The page shows progress and the time per step, and **Cancel**
 stops cleanly with a readable partial file. A 90 degree sweep is about 800 frames, and
 the default window (466,198)-(738,786) makes about 256 MB per scan. The window is set

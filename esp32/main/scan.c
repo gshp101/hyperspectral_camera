@@ -22,6 +22,8 @@ static const char *TAG = "scan";
 #define STEP_PERIOD_MS   10
 #define LINE_MAX_PIXELS  2160
 #define JPEG_MAX         (512 * 1024)
+#define WEBCAM_MAX_MISSED 10    // steps in a row without a usable webcam picture before the scan stops
+#define CAMERA_TRIES     3
 
 static scan_params_t s_params;
 static scan_status_t s_status;
@@ -347,26 +349,44 @@ static void scan_task(void *arg)
     s_status.state = SCAN_RUNNING;
     float pre_angle = stepper_angle();
     int64_t t_scan = esp_timer_get_time();
-    int n = 0;
+    int n = 0, webcam_missed = 0, missed_row = 0;
+    uint16_t pixels = 0;
     while (stepper_angle() > -half) {
         if (s_cancel) {
             s_status.state = SCAN_CANCELLED;
             break;
         }
         int64_t t0 = esp_timer_get_time();
-        uint16_t pixels = 0;
+        uint16_t got = 0;
         esp_err_t werr;
         if (use_reg) {
             werr = webcam_grab_points(pts, pts + wh, wh, line, LINE_MAX_PIXELS * 3, 1000);
-            pixels = wh;
+            got = wh;
         } else {
-            werr = webcam_grab_center_column(line, LINE_MAX_PIXELS * 3, &pixels, 1000);
+            werr = webcam_grab_center_column(line, LINE_MAX_PIXELS * 3, &got, 1000);
         }
-        if (werr != ESP_OK) {
-            set_error("webcam frame missing");
-            break;
+        if (werr == ESP_OK) {
+            pixels = got;
+            missed_row = 0;
+        } else {
+            // A late or damaged picture now and then only repeats the last step's line.
+            webcam_missed++;
+            ESP_LOGW(TAG, "no webcam picture at step %d (%s)", n, esp_err_to_name(werr));
+            if (++missed_row >= WEBCAM_MAX_MISSED) {
+                char msg[96];
+                snprintf(msg, sizeof(msg), "no usable webcam picture %d times in a row (%s)", missed_row, esp_err_to_name(werr));
+                set_error(msg);
+                break;
+            }
+            if (n == 0) {
+                continue;   // no line to repeat yet
+            }
         }
-        if (hsi_camera_capture(&cp, &fr) != ESP_OK) {
+        esp_err_t cerr = ESP_FAIL;
+        for (int i = 0; i < CAMERA_TRIES && cerr != ESP_OK; i++) {
+            cerr = hsi_camera_capture(&cp, &fr);
+        }
+        if (cerr != ESP_OK) {
             set_error("camera capture failed");
             break;
         }
@@ -412,10 +432,11 @@ static void scan_task(void *arg)
     ok = s_status.error[0] == 0 && s_status.state == SCAN_RUNNING;
     s_status.state = SCAN_FINISHING;
 
-    char foot[256];
-    int fl = snprintf(foot, sizeof(foot), "{\"success\":%s,\"nframes\":%d,\"collect_ms\":%lu,\"overview_frames\":%d,\"cancelled\":%s}",
+    char foot[384];
+    int fl = snprintf(foot, sizeof(foot), "{\"success\":%s,\"nframes\":%d,\"collect_ms\":%lu,\"overview_frames\":%d,\"cancelled\":%s,"
+                      "\"frames_expected\":%d,\"webcam_missed\":%d,\"error\":\"%s\"}",
                       ok ? "true" : "false", n, (unsigned long)((esp_timer_get_time() - t_scan) / 1000), overviews,
-                      s_cancel ? "true" : "false");
+                      s_cancel ? "true" : "false", s_status.frames_expected, webcam_missed, s_status.error);
     uint32_t fl32 = fl;
     write_all(f, "HSIEND01", 8);
     write_all(f, &fl32, 4);

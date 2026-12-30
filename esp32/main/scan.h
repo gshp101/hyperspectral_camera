@@ -11,7 +11,8 @@
 //               uint8 line[line_pixels*3]  (RGB888, see "line" in the header)
 //               uint16 window[win_h*win_w] (raw values on a 12-bit scale, row major; the
 //               OV9281's 10-bit samples are shifted up by 2, see "sensor_bits")
-//   "HSIEND01"  uint32 json_len  footer JSON
+//   "HSIEND01"  uint32 json_len  footer JSON ("error" says why a scan stopped early;
+//               "webcam_missed" steps repeat the line of the step before)
 // Header "line": "registered" = one webcam pixel per window row, the pixel that sees the same
 // point as that row (needs the registration calibration); "centre_column" = the webcam's centre
 // column, top to bottom, as on the Pi. Header "smile": the shift taken out of each row when

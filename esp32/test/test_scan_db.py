@@ -234,6 +234,7 @@ class ScanDbTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         a, b, c = self.rows()
         self.assertEqual((a['status'], a['frames'], a['date_known'], a['cube_columns']), ('incomplete', N - 1, 0, N - 1))
+        self.assertIn('stopped early (reason not recorded): 9 of 9 frames, only +0.5 to -0.4 of +0.5 to -0.5', out)
         self.assertEqual((b['status'], c['status']), ('unreadable', 'unreadable'))
         self.assertEqual(self.run_cmd('list')[0], 0)
 

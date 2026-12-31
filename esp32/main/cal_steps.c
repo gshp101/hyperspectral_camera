@@ -553,6 +553,71 @@ static void save_wl_csv(const float *spec, int nc, int x0, const cm_wl_t *fit, b
     fclose(f);
 }
 
+// Where the lamp fit started looking (a successful one replaces it in the calibration).
+static struct {
+    double x, nm, d;
+} s_wl_prior;
+
+// What the lamp scan saw and made of it, whether it worked or not, to find out why one failed:
+// CAL_WL_LINES.json. The wavelengths of a failed fit are its best guess. message: what the page shows.
+static void save_wl_report(const float *spec, int nc, int x0, const cm_wl_t *fit, bool ok, int frames, int used,
+                           float score, const char *message)
+{
+    FILE *f = fopen(STORAGE_DIR "/CAL_WL_LINES.json", "wb");
+    if (!f) {
+        ESP_LOGW(TAG, "could not write CAL_WL_LINES.json");
+        return;
+    }
+    const calibration_t *cal = calibration_get();
+    const cm_optics_t *o = &cal->optics;
+    const bool guess = fit->degree > 0;
+    char now[32];
+    now_str(now, sizeof(now));
+    fprintf(f, "{\"time\":\"%s\",\"ok\":%s,\"message\":\"", now, ok ? "true" : "false");
+    for (const char *p = message; *p; p++) {
+        if (*p == '"' || *p == '\\') {
+            fputc('\\', f);
+        }
+        fputc((unsigned char)*p < ' ' ? ' ' : *p, f);
+    }
+    fprintf(f, "\",\n\"sensor\":\"%s\",\"frame\":[%d,%d],\"first_column\":%d,\"columns\":%d,\"rows\":[%d,%d],\n", cal->sensor,
+            (int)cal->raw_w, (int)cal->raw_h, x0, nc, cal->win_y0, cal->win_y1);
+    fprintf(f, "\"frames\":%d,\"frames_used\":%d,\"best_frame_score\":%.1f,\"exposure_us\":%lu,\"smile_applied\":%s,\n",
+            frames, used, score, (unsigned long)s_st.exposure_us, cal->smile.valid ? "true" : "false");
+    fprintf(f, "\"optics\":{\"objective_mm\":%.2f,\"collimator_mm\":%.2f,\"camera_mm\":%.2f,\"lines_per_mm\":%.1f,"
+            "\"tilt_deg\":%.2f,\"arm_deg\":%.2f},\n",
+            o->objective, o->collimator, o->camera, o->lines_per_mm, o->tilt_deg, o->arm_deg);
+    fprintf(f, "\"expected\":{\"nm\":%.2f,\"at_column\":%.1f,\"nm_per_px\":%.4f},\n", s_wl_prior.nm, s_wl_prior.x, s_wl_prior.d);
+    if (guess) {
+        const double mid = x0 + nc / 2.0;
+        fprintf(f, "\"%s\":{\"nm\":%.2f,\"at_column\":%.1f,\"nm_per_px\":%.4f,\"score\":%.2f,\"lead\":%.2f,\"rms_nm\":%.3f},\n",
+                ok ? "fit" : "best_guess", cm_wl_nm(fit, mid), mid, cm_wl_nm(fit, mid + 0.5) - cm_wl_nm(fit, mid - 0.5),
+                fit->score, fit->lead, fit->rms_nm);
+    }
+    fprintf(f, "\"peaks\":[");
+    for (int i = 0; i < fit->npeaks; i++) {   // strongest first
+        const cm_wl_peak_t *p = &fit->peaks[i];
+        fprintf(f, "%s\n{\"column\":%.2f,\"height\":%.1f,\"width_px\":%.2f,\"snr\":%.1f", i ? "," : "", p->x, p->height,
+                p->fwhm_px, p->snr);
+        if (guess) {
+            fprintf(f, ",\"nm\":%.2f", cm_wl_nm(fit, p->x));
+        }
+        fprintf(f, "}");
+    }
+    fprintf(f, "],\n\"matched\":[");
+    for (int i = 0; i < fit->nlines; i++) {
+        const cm_wl_line_t *l = &fit->lines[i];
+        fprintf(f, "%s\n{\"line\":\"%s\",\"nm\":%.3f,\"column\":%.2f,\"error_nm\":%.3f,\"used\":%s}", i ? "," : "", l->name,
+                l->nm, l->x, l->resid_nm, l->weight > 0 ? "true" : "false");
+    }
+    fprintf(f, "],\n\"spectrum\":[");
+    for (int c = 0; c < nc; c++) {
+        fprintf(f, "%s%.1f", c ? "," : "", spec[c]);
+    }
+    fprintf(f, "]}\n");
+    fclose(f);
+}
+
 typedef struct {
     uint8_t *web;                // nf small webcam images
     float *sig;                  // nf rows of nb: light through each height of the slit
@@ -829,6 +894,7 @@ static void do_wavelength(void)
     if (sweep) {
         sweep_end(&sw, y0, slit_note, sizeof(slit_note));
     }
+    calibration_wavelength_prior(&s_wl_prior.x, &s_wl_prior.nm, &s_wl_prior.d);
     int used = cm_wl_combine(specs, scores, n, nc, spec);
     if (used == 0) {
         save_wl_csv(spec, nc, x0, NULL, false);
@@ -837,19 +903,19 @@ static void do_wavelength(void)
                  "no emission lines in any of %d frames (best score %.1f, 10 needed). Put a fluorescent lamp in "
                  "the swept view, or raise the exposure.%s",
                  n, best_score, slit_note);
+        save_wl_report(spec, nc, x0, fit, false, n, used, best_score, msg);
         fail(msg);
         goto end;
     }
-    double px0, nm0, d;
-    calibration_wavelength_prior(&px0, &nm0, &d);
     int64_t t0 = esp_timer_get_time();
-    int rc = cm_wl_fit(spec, nc, x0, nm0, px0, d, 2, fit);
+    int rc = cm_wl_fit(spec, nc, x0, s_wl_prior.nm, s_wl_prior.x, s_wl_prior.d, 2, fit);
     ESP_LOGI(TAG, "wavelength fit took %lld ms: %d peaks, %d lines, rms %.3f nm", (esp_timer_get_time() - t0) / 1000,
              fit->npeaks, fit->nlines, fit->rms_nm);
     save_wl_csv(spec, nc, x0, fit, rc == 0);
     if (rc != 0) {
         char msg[400];
         snprintf(msg, sizeof(msg), "%s.%s", fit->error, slit_note);
+        save_wl_report(spec, nc, x0, fit, false, n, used, best_score, msg);
         fail(msg);
         goto end;
     }
@@ -903,6 +969,7 @@ static void do_wavelength(void)
              "column, resolution %.1f nm. The lines cover columns %.0f-%.0f; beyond them it is extrapolated.%s%s",
              used_lines, fit->hg_lines, used, n, fit->rms_nm, cm_wl_nm(fit, cal->win_x0), cm_wl_nm(fit, cal->win_x1 - 1),
              fit->nm_per_px, fit->fwhm_nm, lo, hi, slit_note, note);
+    save_wl_report(spec, nc, x0, fit, true, n, used, best_score, msg);
     strlcpy(s_st.message, msg, sizeof(s_st.message));
     s_st.state = CALSTATE_DONE;
 end:

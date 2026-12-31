@@ -18,6 +18,7 @@
 #include <string.h>
 #include "calib_math.h"
 #include "raw_unpack.h"
+#include "lamp_ov9281.h"
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -394,6 +395,19 @@ static int test_whole_frame(double off_nm, double fwhm, int visible, const char 
     return ok;
 }
 
+// The real thing: no 404.7 nm (out of the frame), a merged 546 and 577 nm, strong argon. The lines used in
+// the fit are checked against ones that are not: Ar 772.4 and 750.4 nm.
+static int test_real_lamp(double off_nm, const char *name)
+{
+    cm_wl_t wl;
+    const int rc = cm_wl_fit(LAMP_OV9281, 800, 0, 550 + off_nm, 400, -0.588, 2, &wl);
+    const double e1 = cm_wl_nm(&wl, 205.7) - 772.4, e2 = cm_wl_nm(&wl, 242.9) - 750.4, e3 = cm_wl_nm(&wl, 760.8) - 435.8;
+    const int ok = rc == 0 && fabs(e1) < 0.6 && fabs(e2) < 0.6 && fabs(e3) < 0.3;
+    printf("%-34s %s  lines %d (Hg %d) rms %.3f nm, off by %.2f, %.2f and %.2f nm at 772, 750 and 436 nm %s\n", name,
+           ok ? "PASS" : "FAIL", wl.nlines, wl.hg_lines, wl.rms_nm, e1, e2, e3, wl.error);
+    return ok;
+}
+
 // ---- Raw unpacking (raw_unpack.h) ----
 
 // Packs 12-bit or 10-bit values the way the sensors send them, unpacks them back at every
@@ -501,6 +515,9 @@ int main(void)
     ok &= test_smile(1, 1, "smile, mono sensor");
     ok &= test_wavelength(1.6, 0, 1.0, 1, 1, "wavelength, mono sensor");
     ok &= test_wavelength(0.8, 0, 1.0, 1, 1, "wavelength, mono sensor, sharp lines");
+    ok &= test_real_lamp(0, "wavelength, real lamp");
+    ok &= test_real_lamp(-60, "wavelength, real lamp, guess off");
+    ok &= test_real_lamp(100, "wavelength, real lamp, guess right");
     ok &= test_whole_frame(95, 5, 1, "wavelength, slit 0.35 mm off");
     ok &= test_whole_frame(95, 8, 1, "wavelength, slit off, coarse");
     ok &= test_whole_frame(-95, 5, 1, "wavelength, slit off the other way");

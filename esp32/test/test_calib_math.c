@@ -360,7 +360,7 @@ static int test_wavelength(double sigma_px, double prior_off_nm, double prior_sc
 // lamp as the scanner saw it: lines out to the grating's second order, off_nm away from where the
 // optics put them. fwhm: resolution in nm. At off_nm 95 (a slit 0.35 mm to one side) the search
 // used to settle on a wrong match.
-static int test_whole_frame(double off_nm, double fwhm, int visible, const char *name)
+static int test_whole_frame(double off_nm, double fwhm, const char *name)
 {
     // Line, height, own width (nm).
     static const double L[][3] = {
@@ -389,22 +389,45 @@ static int test_whole_frame(double off_nm, double fwhm, int visible, const char 
             err = fmax(err, fabs(cm_wl_nm(&wl, x) - truth[x]));
         }
     }
-    const int ok = visible ? rc == 0 && err < (fwhm > 6 ? 2.5 : 1.0) : rc != 0;
+    const int ok = rc == 0 && err < (fwhm > 6 ? 2.5 : 1.0);
     printf("%-34s %s  lines %d (Hg %d) rms %.3f nm, error max %.3f nm (405-800 nm) %s\n", name, ok ? "PASS" : "FAIL",
            wl.nlines, wl.hg_lines, wl.rms_nm, err, wl.error);
     return ok;
 }
 
-// The real thing: no 404.7 nm (out of the frame), a merged 546 and 577 nm, strong argon. The lines used in
-// the fit are checked against ones that are not: Ar 772.4 and 750.4 nm.
-static int test_real_lamp(double off_nm, const char *name)
+// The real thing: no 404.7 nm (out of the frame), a merged 546 and 577 nm. The two scans are mixed, moved
+// sideways and made noisier, since the next scan will be a little different again. mix: share of the
+// first; -1: anything. The lines looked at are Hg 435.8, Eu 611.6 and Hg 435.8 in second order.
+static int test_real_lamp(double mix, int shift, double noise, double off_nm, const char *name)
 {
-    cm_wl_t wl;
-    const int rc = cm_wl_fit(LAMP_OV9281, 800, 0, 550 + off_nm, 400, -0.588, 2, &wl);
-    const double e1 = cm_wl_nm(&wl, 205.7) - 772.4, e2 = cm_wl_nm(&wl, 242.9) - 750.4, e3 = cm_wl_nm(&wl, 760.8) - 435.8;
-    const int ok = rc == 0 && fabs(e1) < 0.6 && fabs(e2) < 0.6 && fabs(e3) < 0.3;
-    printf("%-34s %s  lines %d (Hg %d) rms %.3f nm, off by %.2f, %.2f and %.2f nm at 772, 750 and 436 nm %s\n", name,
-           ok ? "PASS" : "FAIL", wl.nlines, wl.hg_lines, wl.rms_nm, e1, e2, e3, wl.error);
+    enum { TRIES = 25 };
+    int good = 0;
+    double worst = 0;
+    char err[96] = "";
+    const int tries = mix < 0 || noise > 0 ? TRIES : 1;
+    for (int t = 0; t < tries; t++) {
+        const double m = mix < 0 ? (t + 0.5) / TRIES : mix;
+        float s[800];
+        for (int c = 0; c < 800; c++) {
+            const int i = c - shift < 0 ? 0 : c - shift > 799 ? 799 : c - shift;
+            s[c] = (float)(m * LAMP_OV9281[0][i] + (1 - m) * LAMP_OV9281[1][i] + noise * nrand());
+        }
+        cm_wl_t wl;
+        if (cm_wl_fit(s, 800, 0, 550 + off_nm, 400, -0.588, 2, &wl) != 0) {
+            snprintf(err, sizeof(err), "%s", wl.error);
+            continue;
+        }
+        const double drift = 0.65 * (1 - m);   // columns between the scans
+        double e = fabs(cm_wl_nm(&wl, 472.7 - drift + shift) - 611.7);
+        if (760.8 + shift < 790) {   // else out of the frame
+            e = fmax(e, fabs(cm_wl_nm(&wl, 760.8 - drift + shift) - 435.83));
+        }
+        e = fmax(e, fabs(cm_wl_nm(&wl, 38.7 - drift + shift) - 871.67));
+        worst = fmax(worst, e);
+        good += e < 1.0;
+    }
+    const int ok = good == tries;
+    printf("%-34s %s  %d of %d right, off by up to %.2f nm %s\n", name, ok ? "PASS" : "FAIL", good, tries, worst, err);
     return ok;
 }
 
@@ -515,14 +538,17 @@ int main(void)
     ok &= test_smile(1, 1, "smile, mono sensor");
     ok &= test_wavelength(1.6, 0, 1.0, 1, 1, "wavelength, mono sensor");
     ok &= test_wavelength(0.8, 0, 1.0, 1, 1, "wavelength, mono sensor, sharp lines");
-    ok &= test_real_lamp(0, "wavelength, real lamp");
-    ok &= test_real_lamp(-60, "wavelength, real lamp, guess off");
-    ok &= test_real_lamp(100, "wavelength, real lamp, guess right");
-    ok &= test_whole_frame(95, 5, 1, "wavelength, slit 0.35 mm off");
-    ok &= test_whole_frame(95, 8, 1, "wavelength, slit off, coarse");
-    ok &= test_whole_frame(-95, 5, 1, "wavelength, slit off the other way");
-    ok &= test_whole_frame(0, 5, 1, "wavelength, whole frame, slit central");
-    ok &= test_whole_frame(170, 5, 0, "wavelength, blue lines out of frame");
+    ok &= test_real_lamp(1, 0, 0, 0, "wavelength, real lamp, scan 1");
+    ok &= test_real_lamp(0, 0, 0, 0, "wavelength, real lamp, scan 2");
+    ok &= test_real_lamp(-1, 0, 0, 0, "wavelength, real lamp, mixed");
+    ok &= test_real_lamp(-1, 60, 0, 0, "wavelength, real lamp, moved right");
+    ok &= test_real_lamp(-1, -20, 0, 60, "wavelength, real lamp, moved left");
+    ok &= test_real_lamp(-1, 0, 200, -60, "wavelength, real lamp, noisy");
+    ok &= test_whole_frame(95, 5, "wavelength, slit 0.35 mm off");
+    ok &= test_whole_frame(95, 8, "wavelength, slit off, coarse");
+    ok &= test_whole_frame(-95, 5, "wavelength, slit off the other way");
+    ok &= test_whole_frame(0, 5, "wavelength, whole frame, slit central");
+    ok &= test_whole_frame(170, 5, "wavelength, blue lines out of frame");
     ok &= test_sweep(0, "slit from a lamp sweep");
     ok &= test_sweep(1, "sweep ends on the lamp, refused");
     ok &= test_sweep(3, "two lamps in view, refused");

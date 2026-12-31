@@ -756,7 +756,7 @@ API: `POST /api/calibration/optics?objective=6&collimator=12&camera=16&lines=300
    exact wavelength; a pair too close to split is matched at its mean. A quadratic (straight
    line with fewer than four lines) is then fitted from raw column to wavelength, weighting
    the mercury lines most. At least two mercury lines must match; with a
-   coarse resolution, where 546 nm merges with its neighbour, the merged peak counts too if five lines match.
+   coarse resolution, where 546 nm merges with its neighbour, the merged peak counts too if four lines match.
    If the camera sees past them, Eu 709 nm, argon 763.5, 811.5 and 842 nm (the lamp's filling) and the
    435.8 nm line again in the grating's second order (871.7 nm) hold the red end. The search starts from the
    previous fit, or for the printed spectrograph from the spectrum its grating and camera lens should
@@ -782,7 +782,11 @@ API: `POST /api/calibration/optics?objective=6&collimator=12&camera=16&lines=300
 Exposure is automatic unless one is typed in. The page warns if the shot was saturated or
 dim. Each shot keeps its raw frame on the card (`CAL_REG.r12`, `CAL_SLIT.r12`,
 `CAL_SMILE.r12`, `CAL_WL.r12` (the frame that saw the lamp best), each with a `.json`, plus
-the webcam's `CAL_REG.jpg` and the lamp spectrum `CAL_WL.csv`: column, wavelength, counts).
+the webcam's `CAL_REG.jpg` and the lamp spectrum `CAL_WL.csv`: column, wavelength, counts). A finished wavelength scan also writes
+`CAL_WL_LINES.json`, whether the fit worked or not; the page links to it under the result. It has the
+message, every peak found (`column`, `height`, `width_px`, `snr`, and `nm` by the fit or by its best
+guess), the lamp lines they were matched to, where the optics put the spectrum (`expected`), and the
+spectrum itself. If a scan fails, that file is the one to look at or send on.
 Retake the wavelength scan after the smile shot changes, since it is measured on
 smile-corrected rows.
 

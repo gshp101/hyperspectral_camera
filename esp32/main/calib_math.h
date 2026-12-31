@@ -232,7 +232,8 @@ typedef struct {
     cm_wl_peak_t peaks[CM_WL_MAX_PEAKS];
     int nlines;               // lines matched (including rejected ones, weight 0)
     cm_wl_line_t lines[CM_WL_MAX_LINES];
-    char error[96];
+    double score, lead;       // of the first rough match, and by how much it beat the next best place
+    char error[96];           // on failure c still holds the best guess so far (degree 0: none)
 } cm_wl_t;
 
 double cm_wl_nm(const cm_wl_t *w, double x);

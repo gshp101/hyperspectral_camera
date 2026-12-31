@@ -2262,6 +2262,8 @@ static const float WL_ALSO[] = {407.8f, 450.f, 491.f, 587.f, 593.f, 599.f, 631.f
 #define WL_HYP_PEAKS 12         // strongest peaks tried as anchors
 #define WL_MEAS_NM 0.15         // assumed error of a measured line centre
 #define WL_MAX_OFF_NM 200       // how far off the starting guess may be, mid strip
+#define WL_MIN_SCORE_FIT 1.4   // rough match: about two lines more than strong peaks left over
+#define WL_MAX_STRAY 0.2       // share of the peaks (by root height) a finished fit may leave unexplained
 #define WL_MIN_LEAD 0.35        // lead of the best match over any other that puts the lines elsewhere
 
 // A reference line as used in a fit: one line, or a blended pair.
@@ -2929,7 +2931,7 @@ int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double
     const double pd = fabs(prior_nm_per_px), xmid = out->xc;
     const double prior_mid = prior_nm + prior_nm_per_px * (xmid - prior_x);
     int top = np < WL_HYP_PEAKS ? np : WL_HYP_PEAKS;
-    double best = -1, second = -1, b_nm0 = 0, b_disp = 0, b_x0 = 0, b_mid = 0;
+    double best = -100, second = -100, b_nm0 = 0, b_disp = 0, b_x0 = 0, b_mid = 0;
     // A shifted match can put as many lines on peaks as the right one, but then strong peaks are left
     // where a lamp has none. Heights count by their square root: the sensor's response is not known.
     double hsum = 0;
@@ -2965,13 +2967,14 @@ int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double
                     double stray = 0;
                     for (int p = 0; p < np; p++) {
                         const double nm = anchor[a].nm + disp * (pk[p].x - pk[i].x);
-                        if (!wl_known(nm, tol + 1.5)) {
+                        // The map bends a little, so far past the lines this straight one is some nm off.
+                        if (!wl_known(nm, tol + 1.5 + 0.03 * fmax(0, nm - 620))) {
                             stray += sqrt(fmax(pk[p].height, 0));
                         }
                     }
                     score -= 4 * stray / hsum + 0.3 * fabs(off) / WL_MAX_OFF_NM + 0.3 * fabs(fabs(disp) / pd - 1);
                     const double mid = anchor[a].nm + disp * (xmid - pk[i].x);
-                    const bool same = best > -1 && disp * b_disp > 0 && fabs(mid - b_mid) < 15;
+                    const bool same = best > -100 && disp * b_disp > 0 && fabs(mid - b_mid) < 15;
                     if (score > best) {
                         second = same ? second : best;
                         best = score;
@@ -2986,7 +2989,17 @@ int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double
             }
         }
     }
-    if (best < 2.2) {
+    if (b_disp != 0) {   // kept when refused too, as the best guess
+        out->degree = 1;
+        out->c[0] = b_nm0 + b_disp * (out->xc - b_x0);
+        out->c[1] = b_disp * out->xs;
+        out->nm_per_px = b_disp;
+        out->score = best;
+        out->lead = second > -100 ? best - second : best;
+    }
+    // The lead over the runner-up says more than the score, which falls with every line the lamp or the
+    // camera leaves out and every stray peak.
+    if (best < WL_MIN_SCORE_FIT) {
         snprintf(out->error, sizeof(out->error), "%d peaks found, but not a fluorescent lamp's lines (mercury 436, 546 nm)",
                  np);
         goto done;
@@ -2995,9 +3008,6 @@ int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double
         snprintf(out->error, sizeof(out->error), "%d peaks found, but they fit the lamp's lines in more than one place", np);
         goto done;
     }
-    out->degree = 1;
-    out->c[0] = b_nm0 + b_disp * (out->xc - b_x0);
-    out->c[1] = b_disp * out->xs;
 
     // 2. Fine match, repeated until the matches settle: each single line to its nearest peak;
     //    each close pair fitted as two lines a known distance apart (so a mercury line keeps its
@@ -3240,17 +3250,39 @@ int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double
     // The map must not fold back over the strip.
     double d0 = cm_wl_nm(out, x_first + 1) - cm_wl_nm(out, x_first);
     double d1 = cm_wl_nm(out, x_first + ncols - 1) - cm_wl_nm(out, x_first + ncols - 2);
-    if (d0 * d1 <= 0) {
-        set_err(out->error, sizeof(out->error), "the wavelength fit folds back; matched lines are wrong");
+    if (d0 * d1 <= 0 || fabs(d0) > 1.4 * fabs(d1) || fabs(d1) > 1.4 * fabs(d0)) {   // a grating's is nearly straight
+        set_err(out->error, sizeof(out->error), "the wavelength fit bends too much; matched lines are wrong");
         goto done;
     }
     // With a coarse resolution 546 and 577 nm each merge with a neighbour, which leaves 436 nm (and
     // 405 nm, if the glass lets it through) as the only exact one: the merged ones then count too,
     // given enough lines to check them against.
-    const int hg_seen = out->hg_lines + (used >= 5 ? blends : 0);
+    const int hg_seen = out->hg_lines + (used >= 4 ? blends : 0);
     if (out->hg_lines < 1 || hg_seen < 2) {
         snprintf(out->error, sizeof(out->error), "only %d of the mercury lines matched (436, 546, 577 nm); the fit needs two",
                  out->hg_lines + blends);
+        goto done;
+    }
+    // By the finished fit the peaks between the outermost matched lines have to be a lamp's.
+    double lo_nm = 1e9, hi_nm = 0, all = 0, left = 0;
+    bool green = false;   // 546 nm, alone or merged: strong in every lamp
+    for (int a = 0; a < nm; a++) {
+        if (mt[a].used) {
+            lo_nm = fmin(lo_nm, mt[a].line.nm);
+            hi_nm = fmax(hi_nm, mt[a].line.nm);
+            green |= mt[a].line.nm > 540 && mt[a].line.nm < 550;
+        }
+    }
+    for (int p = 0; p < np; p++) {
+        const double l = cm_wl_nm(out, pk[p].x), h = sqrt(fmax(pk[p].height, 0));
+        if (l > lo_nm - 5 && l < hi_nm + 5) {
+            all += h;
+            left += wl_known(l, 3.5) ? 0 : h;
+        }
+    }
+    if (!green || left > WL_MAX_STRAY * all) {
+        snprintf(out->error, sizeof(out->error), "%d peaks found, but %s", np,
+                 green ? "too many are not a fluorescent lamp's" : "none fits the lamp's green line (546 nm)");
         goto done;
     }
     if (rms > 1.0) {

@@ -139,6 +139,8 @@
   <button class="calClear" data-what="wavelength">wavelength</button>
   <button class="calClear" data-what="orientation">camera orientation</button>
   <div id="calStatus">idle</div>
+  <p id="wlReport" style="display:none"><a href="/files/CAL_WL_LINES.json">Lamp scan report (CAL_WL_LINES.json)</a>: the lines
+  found and at which columns, what they were matched to, and the spectrum.</p>
 </fieldset>
 
 <fieldset>
@@ -615,6 +617,8 @@ async function refreshCalSteps() {
       `${st.step}: ${st.state}` + (scanning ? ` (frame ${st.frames} of ${st.frames_expected})` : '') +
       (st.exposure_us ? `, exposure ${st.exposure_us} µs` : '') +
       (st.message ? `\n${st.message}` : '') + smile + wl;
+    document.getElementById('wlReport').style.display =
+      st.step === 'wavelength' && ['done', 'failed'].includes(st.state) && st.frames > 0 ? '' : 'none';
     if (st.state !== lastCalState && ['done', 'failed'].includes(st.state)) { loadCalibration(); refreshFiles(); }
     lastCalState = st.state;
   } catch (e) { document.getElementById('calStatus').textContent = 'unreachable'; }

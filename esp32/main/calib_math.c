@@ -2262,9 +2262,17 @@ static const float WL_ALSO[] = {407.8f, 450.f, 491.f, 587.f, 593.f, 599.f, 631.f
 #define WL_HYP_PEAKS 12         // strongest peaks tried as anchors
 #define WL_MEAS_NM 0.15         // assumed error of a measured line centre
 #define WL_MAX_OFF_NM 200       // how far off the starting guess may be, mid strip
-#define WL_MIN_SCORE_FIT 1.4   // rough match: about two lines more than strong peaks left over
+#define WL_MIN_SCORE_FIT 0.8   // rough match, to be worth trying in full
 #define WL_MAX_STRAY 0.2       // share of the peaks (by root height) a finished fit may leave unexplained
-#define WL_MIN_LEAD 0.35        // lead of the best match over any other that puts the lines elsewhere
+#define WL_MIN_LEAD 0.5         // lead of the best finished fit over any other that puts the lines elsewhere
+#ifndef WL_MIN_FIT_SCORE
+#define WL_MIN_FIT_SCORE 2.3    // a finished fit: see wl_refine
+#endif
+#ifndef WL_DISP_COST
+#define WL_DISP_COST 9          // off a finished fit's score for a dispersion the optics do not give: 0.9 for 10%
+#endif
+#define WL_CANDS 6              // places tried in full
+#define WL_CAND_RANGE 1.2       // and how far their rough score may be behind the best
 
 // A reference line as used in a fit: one line, or a blended pair.
 typedef struct {
@@ -2727,10 +2735,11 @@ done:
 // background, on each colour. Returns the residual; amp[member * 2 + parity].
 static double wl_pair_ls(const float *y, int lo, int hi, double mu, double sep, double sig, double amp[4])
 {
+    // expf: this runs many thousand times, and the chip does only single precision in hardware.
     double A[2][9] = {{0}}, b[2][3] = {{0}};   // per parity: normal equations over (g0, g1, 1)
     for (int c = lo; c <= hi; c++) {
         double d0 = (c - mu) / sig, d1 = (c - mu - sep) / sig;
-        double v[3] = {exp(-0.5 * d0 * d0), exp(-0.5 * d1 * d1), 1};
+        double v[3] = {expf((float)(-0.5 * d0 * d0)), expf((float)(-0.5 * d1 * d1)), 1};
         int q = c & 1;
         for (int i = 0; i < 3; i++) {
             b[q][i] += v[i] * y[c];
@@ -2781,7 +2790,7 @@ static double wl_pair_ls(const float *y, int lo, int hi, double mu, double sep, 
     for (int c = lo; c <= hi; c++) {
         double d0 = (c - mu) / sig, d1 = (c - mu - sep) / sig;
         int q = c & 1;
-        double e = y[c] - amp[q] * exp(-0.5 * d0 * d0) - amp[2 + q] * exp(-0.5 * d1 * d1) - off[q];
+        double e = y[c] - amp[q] * expf((float)(-0.5 * d0 * d0)) - amp[2 + q] * expf((float)(-0.5 * d1 * d1)) - off[q];
         sse += e * e;
     }
     return sse;
@@ -2880,136 +2889,24 @@ static double wl_inverse(const cm_wl_t *w, double nm)
     return x;
 }
 
-int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double prior_x, double prior_nm_per_px,
-              int degree, cm_wl_t *out)
+// A rough place for the lamp's lines: a straight map, nm at the middle of the strip.
+typedef struct {
+    double nm, disp, score;
+} wl_cand_t;
+
+// Whether two maps put the lines in the same place.
+static bool wl_same_place(const wl_cand_t *a, const wl_cand_t *b)
 {
-    memset(out, 0, sizeof(*out));
-    if (ncols < 64 || prior_nm_per_px == 0 || degree < 1 || degree > CM_WL_MAX_DEGREE) {
-        set_err(out->error, sizeof(out->error), "bad wavelength arguments");
-        return -1;
-    }
-    out->xc = x_first + ncols / 2.0;
-    out->xs = ncols / 2.0;
-    float *r = malloc(ncols * sizeof(float)), *y = malloc(ncols * sizeof(float));
-    wl_found_t *fd = malloc(CM_WL_MAX_PEAKS * sizeof(wl_found_t));
-    if (!r || !y || !fd) {
-        free(r);
-        free(y);
-        free(fd);
-        set_err(out->error, sizeof(out->error), "out of memory");
-        return -1;
-    }
-    float noise = 1;
-    int np = wl_find_peaks(spec, ncols, fd, CM_WL_MAX_PEAKS, r, &noise);
+    return a->disp * b->disp > 0 && fabs(a->nm - b->nm) < 15;
+}
+
+// Fine match from the rough one in out->c. r: the spectrum without its background, y: scratch of the same
+// size, fd: the peaks. Fills in out and its score. Returns 0, or -1 with out->error.
+static int wl_refine(const float *r, float *y, int ncols, int x_first, double prior_nm_per_px, const wl_found_t *fd, int np,
+                     float noise, int degree, cm_wl_t *out)
+{
     cm_wl_peak_t *pk = out->peaks;
-    for (int i = 0; i < np; i++) {
-        pk[i] = fd[i].p;
-        pk[i].x += x_first;
-    }
-    out->npeaks = np;
-    int rc = -1;
-    if (np < 3) {
-        snprintf(out->error, sizeof(out->error),
-                 "found %d emission line%s; is a fluorescent lamp in view and bright enough?", np, np == 1 ? "" : "s");
-        goto done;
-    }
-
-    // 1. Coarse match: two peaks on two anchor lines (close pairs merged) give a linear map;
-    //    keep the one that puts the most anchors on peaks.
-    wl_line_t anchor[WL_NREF];
-    int na = 0;
-    for (int i = 0; i < WL_NREF; i++) {
-        if (!WL_REF[i].anchor) {
-            continue;
-        }
-        if (WL_REF[i].group == 0) {
-            wl_single(i, &anchor[na++]);
-        } else if (i == 0 || WL_REF[i - 1].group != WL_REF[i].group) {
-            wl_blend(WL_REF[i].group, &anchor[na++]);
-        }
-    }
-    const double pd = fabs(prior_nm_per_px), xmid = out->xc;
-    const double prior_mid = prior_nm + prior_nm_per_px * (xmid - prior_x);
-    int top = np < WL_HYP_PEAKS ? np : WL_HYP_PEAKS;
-    double best = -100, second = -100, b_nm0 = 0, b_disp = 0, b_x0 = 0, b_mid = 0;
-    // A shifted match can put as many lines on peaks as the right one, but then strong peaks are left
-    // where a lamp has none. Heights count by their square root: the sensor's response is not known.
-    double hsum = 0;
-    for (int p = 0; p < np; p++) {
-        hsum += sqrt(fmax(pk[p].height, 0));
-    }
-    for (int i = 0; i < top; i++) {
-        for (int j = 0; j < top; j++) {
-            if (i == j || fabsf(pk[i].x - pk[j].x) < 4) {
-                continue;
-            }
-            for (int a = 0; a < na; a++) {
-                for (int b = a + 1; b < na; b++) {
-                    double disp = (anchor[b].nm - anchor[a].nm) / (pk[j].x - pk[i].x);
-                    if (fabs(disp) < 0.7 * pd || fabs(disp) > 1.3 * pd) {
-                        continue;
-                    }
-                    double off = anchor[a].nm + disp * (xmid - pk[i].x) - prior_mid;
-                    if (fabs(off) > WL_MAX_OFF_NM) {
-                        continue;
-                    }
-                    double tol = fmax(1.5, 1.5 * fabs(disp)), score = 0;
-                    for (int k = 0; k < na; k++) {
-                        double dmin = tol;
-                        for (int p = 0; p < np; p++) {
-                            double dd = fabs(anchor[k].nm - (anchor[a].nm + disp * (pk[p].x - pk[i].x)));
-                            dmin = dd < dmin ? dd : dmin;
-                        }
-                        if (dmin < tol) {
-                            score += (anchor[k].sigma < 0.3 ? 1.0 : 0.7) * (1 - 0.5 * dmin / tol);
-                        }
-                    }
-                    double stray = 0;
-                    for (int p = 0; p < np; p++) {
-                        const double nm = anchor[a].nm + disp * (pk[p].x - pk[i].x);
-                        // The map bends a little, so far past the lines this straight one is some nm off.
-                        if (!wl_known(nm, tol + 1.5 + 0.03 * fmax(0, nm - 620))) {
-                            stray += sqrt(fmax(pk[p].height, 0));
-                        }
-                    }
-                    score -= 4 * stray / hsum + 0.3 * fabs(off) / WL_MAX_OFF_NM + 0.3 * fabs(fabs(disp) / pd - 1);
-                    const double mid = anchor[a].nm + disp * (xmid - pk[i].x);
-                    const bool same = best > -100 && disp * b_disp > 0 && fabs(mid - b_mid) < 15;
-                    if (score > best) {
-                        second = same ? second : best;
-                        best = score;
-                        b_mid = mid;
-                        b_nm0 = anchor[a].nm;
-                        b_x0 = pk[i].x;
-                        b_disp = disp;
-                    } else if (!same && score > second) {
-                        second = score;
-                    }
-                }
-            }
-        }
-    }
-    if (b_disp != 0) {   // kept when refused too, as the best guess
-        out->degree = 1;
-        out->c[0] = b_nm0 + b_disp * (out->xc - b_x0);
-        out->c[1] = b_disp * out->xs;
-        out->nm_per_px = b_disp;
-        out->score = best;
-        out->lead = second > -100 ? best - second : best;
-    }
-    // The lead over the runner-up says more than the score, which falls with every line the lamp or the
-    // camera leaves out and every stray peak.
-    if (best < WL_MIN_SCORE_FIT) {
-        snprintf(out->error, sizeof(out->error), "%d peaks found, but not a fluorescent lamp's lines (mercury 436, 546 nm)",
-                 np);
-        goto done;
-    }
-    if (best - second < WL_MIN_LEAD) {
-        snprintf(out->error, sizeof(out->error), "%d peaks found, but they fit the lamp's lines in more than one place", np);
-        goto done;
-    }
-
-    // 2. Fine match, repeated until the matches settle: each single line to its nearest peak;
+    // Repeated until the matches settle: each single line to its nearest peak;
     //    each close pair fitted as two lines a known distance apart (so a mercury line keeps its
     //    exact wavelength even when it blends with a phosphor line); weighted polynomial fit;
     //    outliers out.
@@ -3018,6 +2915,14 @@ int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double
         fw[i] = pk[i].fwhm_px;
     }
     double line_sig = median(fw, np) / 2.3548;   // instrument line width (refined below)
+    // The width of the narrow peaks: the median of the narrower half.
+    int nh = 0;
+    for (int i = 0; i < np; i++) {
+        if (pk[i].fwhm_px <= 2.3548 * line_sig + 1e-3) {
+            fw[nh++] = pk[i].fwhm_px;
+        }
+    }
+    const double narrow = nh ? median(fw, nh) : 2.3548 * line_sig;
     wl_match_t mt[CM_WL_MAX_LINES];
     int nm = 0, used = 0;
     double rms = 0;
@@ -3049,7 +2954,11 @@ int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double
                 }
                 if (p >= 0) {
                     nmt[nn] = (wl_match_t){.x = pk[p].x, .peak = p, .used = true};
-                    wl_single(i, &nmt[nn++].line);
+                    wl_single(i, &nmt[nn].line);
+                    // Much wider than the others, it is several lines run together, and its middle is not
+                    // the line's (Tb 487.7 nm with its neighbours up to 493 nm).
+                    const double wide = (pk[p].fwhm_px - 1.6 * narrow) * disp;
+                    nmt[nn++].line.sigma += 0.4 * fmax(0, wide);
                 }
                 continue;
             }
@@ -3067,8 +2976,10 @@ int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double
                     wl_gauss_add(&fd[q].g, ncols, y, -1);
                 }
             }
-            if (fabs(sep) < 1.5 * line_sig) {
-                // Too close to split: the peak is matched to the pair's weighted mean.
+            double mu, amp[4];
+            if (fabs(sep) < 1.5 * line_sig || !wl_pair_fit(y, ncols, x0 - x_first, sep, line_sig, &mu, amp) ||
+                fabs(mu + x_first - x0) * disp > tol) {
+                // Too close to split, or not a clean pair: the peak is matched to the pair's weighted mean.
                 wl_line_t bl;
                 wl_blend(gidx, &bl);
                 int p = -1;
@@ -3085,14 +2996,7 @@ int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double
                 }
                 continue;
             }
-            double mu, amp[4];
-            if (!wl_pair_fit(y, ncols, x0 - x_first, sep, line_sig, &mu, amp)) {
-                continue;
-            }
             mu += x_first;
-            if (fabs(mu - x0) * disp > tol) {
-                continue;
-            }
             double h0 = amp[0] + amp[1], h1 = amp[2] + amp[3];
             bool s0 = h0 > 6 * noise, s1 = h1 > 6 * noise;
             // One entry per pair (the two positions come from one fit): the mercury member if it is
@@ -3154,6 +3058,10 @@ int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double
         memcpy(mt, nmt, sizeof(wl_match_t) * nn);
         nm = nn;
         if (nm < 3) {
+            if (reach < nred) {
+                used = nm;
+                continue;   // on the map so far, with a line past the visible ones more
+            }
             break;
         }
         // Line width from the single lines that matched.
@@ -3174,7 +3082,9 @@ int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double
         if (nf >= 2) {
             line_sig = median(fw, nf) / 2.3548;
         }
-        int deg = nm >= 4 && degree >= 2 ? (degree < nm - 2 ? degree : nm - 2) : 1;
+        // Straight until the first line past the visible ones has had its chance: a bend from the visible
+        // ones alone can miss it.
+        int deg = it > 1 && nm >= 4 && degree >= 2 ? (degree < nm - 2 ? degree : nm - 2) : 1;
         // Outliers: drop the worst line while it is far off its expected error.
         for (;;) {
             used = wl_fit_poly(out, mt, nm, deg);
@@ -3205,19 +3115,22 @@ int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double
         if (used < 0) {
             break;
         }
+        // Lines whose own place is only roughly known say little about the fit.
         double ss = 0;
+        int firm = 0;
         for (int a = 0; a < nm; a++) {
-            if (mt[a].used) {
+            if (mt[a].used && mt[a].line.sigma < 1.5) {
                 double res = cm_wl_nm(out, mt[a].x) - mt[a].line.nm;
                 ss += res * res;
+                firm++;
             }
         }
-        rms = sqrt(ss / used);
+        rms = firm ? sqrt(ss / firm) : 9;
     }
     if (nm < 3 || used < 3) {
         snprintf(out->error, sizeof(out->error), "only %d lamp lines matched; need 3 (mercury 436 and 546 nm at least)",
                  used < 0 || used > nm ? nm : used);
-        goto done;
+        return -1;
     }
 
     // Results.
@@ -3252,19 +3165,19 @@ int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double
     double d1 = cm_wl_nm(out, x_first + ncols - 1) - cm_wl_nm(out, x_first + ncols - 2);
     if (d0 * d1 <= 0 || fabs(d0) > 1.4 * fabs(d1) || fabs(d1) > 1.4 * fabs(d0)) {   // a grating's is nearly straight
         set_err(out->error, sizeof(out->error), "the wavelength fit bends too much; matched lines are wrong");
-        goto done;
+        return -1;
     }
     // With a coarse resolution 546 and 577 nm each merge with a neighbour, which leaves 436 nm (and
     // 405 nm, if the glass lets it through) as the only exact one: the merged ones then count too,
-    // given enough lines to check them against.
+    // given enough lines to check them against. Five lines in their places do without.
     const int hg_seen = out->hg_lines + (used >= 4 ? blends : 0);
-    if (out->hg_lines < 1 || hg_seen < 2) {
+    if (used < 5 && (out->hg_lines < 1 || hg_seen < 2)) {
         snprintf(out->error, sizeof(out->error), "only %d of the mercury lines matched (436, 546, 577 nm); the fit needs two",
                  out->hg_lines + blends);
-        goto done;
+        return -1;
     }
     // By the finished fit the peaks between the outermost matched lines have to be a lamp's.
-    double lo_nm = 1e9, hi_nm = 0, all = 0, left = 0;
+    double lo_nm = 1e9, hi_nm = 0, all = 0, left = 0, every = 0, stray = 0;
     bool green = false;   // 546 nm, alone or merged: strong in every lamp
     for (int a = 0; a < nm; a++) {
         if (mt[a].used) {
@@ -3279,17 +3192,234 @@ int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double
             all += h;
             left += wl_known(l, 3.5) ? 0 : h;
         }
+        every += h;
+        stray += wl_known(l, 3.5) ? 0 : h;
     }
     if (!green || left > WL_MAX_STRAY * all) {
         snprintf(out->error, sizeof(out->error), "%d peaks found, but %s", np,
                  green ? "too many are not a fluorescent lamp's" : "none fits the lamp's green line (546 nm)");
-        goto done;
+        return -1;
     }
     if (rms > 1.0) {
         snprintf(out->error, sizeof(out->error), "lines fit poorly (%.2f nm rms); check the lamp and the smile", rms);
+        return -1;
+    }
+    // How good a match this is, against ones that put the lines elsewhere: a point for each line, less if it
+    // is a loose one, down for peaks a lamp does not have and for a dispersion the optics do not give.
+    double q = 0;
+    for (int a = 0; a < nm; a++) {
+        if (mt[a].used) {
+            const double res = fabs(cm_wl_nm(out, mt[a].x) - mt[a].line.nm);
+            q += (mt[a].line.sigma < 0.3 ? 1.0 : 0.7) * (1 - 0.5 * fmin(1, res / 1.5));
+        }
+    }
+    out->score = q - 4 * stray / every - WL_DISP_COST * fabs(fabs(out->nm_per_px) / fabs(prior_nm_per_px) - 1);
+    return 0;
+}
+
+// Adds a candidate to the list (best first, one per place).
+static void wl_add_cand(wl_cand_t *cand, int *n, wl_cand_t c)
+{
+    for (int i = 0; i < *n; i++) {
+        if (wl_same_place(&cand[i], &c)) {
+            if (c.score <= cand[i].score) {
+                return;
+            }
+            memmove(&cand[i], &cand[i + 1], (--*n - i) * sizeof(*cand));
+            break;
+        }
+    }
+    int k = *n;
+    while (k > 0 && cand[k - 1].score < c.score) {
+        k--;
+    }
+    if (k >= WL_CANDS) {
+        return;
+    }
+    const int keep = *n < WL_CANDS ? *n : WL_CANDS - 1;
+    memmove(&cand[k + 1], &cand[k], (keep - k) * sizeof(*cand));
+    cand[k] = c;
+    *n = keep + 1;
+}
+
+static void wl_start(cm_wl_t *out, const wl_cand_t *c)
+{
+    out->degree = 1;
+    memset(out->c, 0, sizeof(out->c));
+    out->c[0] = c->nm;
+    out->c[1] = c->disp * out->xs;
+    out->nm_per_px = c->disp;
+    out->score = c->score;
+}
+
+int cm_wl_fit(const float *spec, int ncols, int x_first, double prior_nm, double prior_x, double prior_nm_per_px,
+              int degree, cm_wl_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (ncols < 64 || prior_nm_per_px == 0 || degree < 1 || degree > CM_WL_MAX_DEGREE) {
+        set_err(out->error, sizeof(out->error), "bad wavelength arguments");
+        return -1;
+    }
+    out->xc = x_first + ncols / 2.0;
+    out->xs = ncols / 2.0;
+    float *r = malloc(ncols * sizeof(float)), *y = malloc(ncols * sizeof(float));
+    wl_found_t *fd = malloc(CM_WL_MAX_PEAKS * sizeof(wl_found_t));
+    if (!r || !y || !fd) {
+        free(r);
+        free(y);
+        free(fd);
+        set_err(out->error, sizeof(out->error), "out of memory");
+        return -1;
+    }
+    float noise = 1;
+    int np = wl_find_peaks(spec, ncols, fd, CM_WL_MAX_PEAKS, r, &noise);
+    cm_wl_peak_t *pk = out->peaks;
+    for (int i = 0; i < np; i++) {
+        pk[i] = fd[i].p;
+        pk[i].x += x_first;
+    }
+    out->npeaks = np;
+    int rc = -1;
+    if (np < 3) {
+        snprintf(out->error, sizeof(out->error),
+                 "found %d emission line%s; is a fluorescent lamp in view and bright enough?", np, np == 1 ? "" : "s");
         goto done;
     }
-    rc = 0;
+
+    // 1. Coarse match: two peaks on two anchor lines (close pairs merged) give a linear map;
+    //    keep the one that puts the most anchors on peaks.
+    wl_line_t anchor[WL_NREF];
+    int na = 0;
+    for (int i = 0; i < WL_NREF; i++) {
+        if (!WL_REF[i].anchor) {
+            continue;
+        }
+        if (WL_REF[i].group == 0) {
+            wl_single(i, &anchor[na++]);
+        } else if (i == 0 || WL_REF[i - 1].group != WL_REF[i].group) {
+            wl_blend(WL_REF[i].group, &anchor[na++]);
+        }
+    }
+    const double pd = fabs(prior_nm_per_px), xmid = out->xc;
+    const double prior_mid = prior_nm + prior_nm_per_px * (xmid - prior_x);
+    int top = np < WL_HYP_PEAKS ? np : WL_HYP_PEAKS;
+    wl_cand_t cand[WL_CANDS];
+    int nc = 0;
+    // A shifted match can put as many lines on peaks as the right one, but then strong peaks are left
+    // where a lamp has none. Heights count by their square root: the sensor's response is not known.
+    double hsum = 0;
+    for (int p = 0; p < np; p++) {
+        hsum += sqrt(fmax(pk[p].height, 0));
+    }
+    for (int i = 0; i < top; i++) {
+        for (int j = 0; j < top; j++) {
+            if (i == j || fabsf(pk[i].x - pk[j].x) < 4) {
+                continue;
+            }
+            for (int a = 0; a < na; a++) {
+                for (int b = a + 1; b < na; b++) {
+                    double disp = (anchor[b].nm - anchor[a].nm) / (pk[j].x - pk[i].x);
+                    if (fabs(disp) < 0.7 * pd || fabs(disp) > 1.3 * pd) {
+                        continue;
+                    }
+                    double off = anchor[a].nm + disp * (xmid - pk[i].x) - prior_mid;
+                    if (fabs(off) > WL_MAX_OFF_NM) {
+                        continue;
+                    }
+                    double tol = fmax(1.5, 1.5 * fabs(disp)), score = 0;
+                    for (int k = 0; k < na; k++) {
+                        double dmin = tol;
+                        for (int p = 0; p < np; p++) {
+                            double dd = fabs(anchor[k].nm - (anchor[a].nm + disp * (pk[p].x - pk[i].x)));
+                            dmin = dd < dmin ? dd : dmin;
+                        }
+                        if (dmin < tol) {
+                            score += (anchor[k].sigma < 0.3 ? 1.0 : 0.7) * (1 - 0.5 * dmin / tol);
+                        }
+                    }
+                    // The lines past the visible ones, less surely: the map bends a little, so far out this
+                    // straight one is some nm off.
+                    for (int k = 0; k < WL_NREF; k++) {
+                        const double far = tol + 0.03 * fmax(0, WL_REF[k].nm - 620);
+                        for (int p = 0; p < np && !WL_REF[k].anchor; p++) {
+                            if (fabs(WL_REF[k].nm - (anchor[a].nm + disp * (pk[p].x - pk[i].x))) < far) {
+                                score += 0.4;
+                                break;
+                            }
+                        }
+                    }
+                    double stray = 0;
+                    for (int p = 0; p < np; p++) {
+                        const double nm = anchor[a].nm + disp * (pk[p].x - pk[i].x);
+                        if (!wl_known(nm, tol + 1.5 + 0.03 * fmax(0, nm - 620))) {
+                            stray += sqrt(fmax(pk[p].height, 0));
+                        }
+                    }
+                    score -= 4 * stray / hsum + 0.3 * fabs(off) / WL_MAX_OFF_NM + 0.3 * fabs(fabs(disp) / pd - 1);
+                    const double mid = anchor[a].nm + disp * (xmid - pk[i].x);
+                    wl_add_cand(cand, &nc, (wl_cand_t){mid, disp, score});
+                }
+            }
+        }
+    }
+    if (nc > 0) {   // kept when refused too, as the best guess
+        wl_start(out, &cand[0]);
+        out->lead = nc > 1 ? cand[0].score - cand[1].score : cand[0].score;
+    }
+    if (nc == 0 || cand[0].score < WL_MIN_SCORE_FIT) {
+        snprintf(out->error, sizeof(out->error), "%d peaks found, but not a fluorescent lamp's lines (mercury 436, 546 nm)",
+                 np);
+        goto done;
+    }
+
+    // 2. Fine match from each of the likely places. The rough scores can come out close, but in the right place
+    //    more lines join in, out to the red end, and the others mostly fall through.
+    cm_wl_t *t = malloc(2 * sizeof(cm_wl_t));
+    if (!t) {
+        set_err(out->error, sizeof(out->error), "out of memory");
+        goto done;
+    }
+    cm_wl_t *top_fit = &t[1];
+    double second = -100;
+    for (int i = 0; i < nc && cand[i].score > cand[0].score - WL_CAND_RANGE; i++) {
+        t[0] = *out;   // the peaks
+        t[0].error[0] = 0;
+        wl_start(&t[0], &cand[i]);
+        const int e = wl_refine(r, y, ncols, x_first, prior_nm_per_px, fd, np, noise, degree, &t[0]);
+        if (e != 0) {
+            if (i == 0) {
+                *top_fit = t[0];   // what to report if none works
+            }
+            continue;
+        }
+        if (rc != 0) {
+            *top_fit = t[0];
+            rc = 0;
+            continue;
+        }
+        // Two starts can end in the same place.
+        const wl_cand_t a = {top_fit->c[0], top_fit->nm_per_px, 0}, b = {t[0].c[0], t[0].nm_per_px, 0};
+        const bool same = wl_same_place(&a, &b);
+        if (t[0].score > top_fit->score) {
+            second = same ? second : top_fit->score;
+            *top_fit = t[0];
+        } else if (!same) {
+            second = fmax(second, t[0].score);
+        }
+    }
+    *out = *top_fit;
+    if (rc == 0 && out->score < WL_MIN_FIT_SCORE) {
+        snprintf(out->error, sizeof(out->error), "%d peaks found, but too few fit a fluorescent lamp's lines (score %.1f of %.1f)",
+                 np, out->score, WL_MIN_FIT_SCORE);
+        rc = -1;
+    } else if (rc == 0) {
+        out->lead = second > -100 ? out->score - second : out->score;
+        if (out->lead < WL_MIN_LEAD) {
+            snprintf(out->error, sizeof(out->error), "%d peaks found, but they fit the lamp's lines in more than one place", np);
+            rc = -1;
+        }
+    }
+    free(t);
 done:
     free(r);
     free(y);

@@ -755,8 +755,9 @@ API: `POST /api/calibration/optics?objective=6&collimator=12&camera=16&lines=300
    doublet) are fitted as two lines a known distance apart, so the mercury line keeps its
    exact wavelength; a pair too close to split is matched at its mean. A quadratic (straight
    line with fewer than four lines) is then fitted from raw column to wavelength, weighting
-   the mercury lines most. At least two mercury lines must match; with a
-   coarse resolution, where 546 nm merges with its neighbour, the merged peak counts too if four lines match.
+   the mercury lines most. The 546 nm line must match, alone
+   or merged with its neighbour, and with fewer than five lines so must a second mercury line. The likely
+   places are each fitted in full, and the best has to lead clearly.
    If the camera sees past them, Eu 709 nm, argon 763.5, 811.5 and 842 nm (the lamp's filling) and the
    435.8 nm line again in the grating's second order (871.7 nm) hold the red end. The search starts from the
    previous fit, or for the printed spectrograph from the spectrum its grating and camera lens should

@@ -24,6 +24,12 @@ CONFIG_CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE=y
 CONFIG_ESP_HOSTED_HOST_TRANSPORT_BUS_SDIO=y
 CONFIG_SLAVE_IDF_TARGET_ESP32C6=y
 
+# Scan downloads. TCP can have one send buffer of data on its way at a time, and the default
+# (5760 bytes, four packets) holds a download to about half a MB/s. These are the sending-side
+# values of ESP-Hosted's own throughput example for the P4 (examples/wifi/iperf).
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=41760
+CONFIG_WIFI_RMT_TX_BA_WIN=16
+
 # FAT32 on the SD card (ESP-IDF has no exFAT): long file names, bigger write buffers
 CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_USE_FASTSEEK=y

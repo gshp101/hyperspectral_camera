@@ -148,6 +148,8 @@ option you changed in menuconfig (Wi-Fi, time zone, pins, sensor...) to `sdkconf
 The build applies that file on top of `sdkconfig.defaults` whenever it makes a new
 `sdkconfig`, and git ignores it, so the password never leaves your computer. Run the script
 again after you change something in menuconfig (`--dry-run` only prints what it would save).
+Run it before `git pull`, not after: after a pull it would take the old defaults in your
+`sdkconfig` for settings of yours, and keep them.
 After that, updating is always:
 
 ```sh
@@ -624,6 +626,10 @@ python3 scan_db.py view 12                        # open the cube in hsview
 - Single captures (`IMG_nnnnn`) and calibration shots are not taken in.
 - `sync` refuses while a scan is running, and the scanner's web page may not answer during a
   download.
+- **Slow downloads:** close the scanner's web page, since its viewfinder shares the radio, and
+  connect the computer to the router by cable if you can. The scanner's serial log gives the speed of
+  each download, and how long it waited for the card and for the network. `import` from a card
+  reader avoids Wi-Fi altogether.
 
 `python3 scan_db.py --help` lists the commands. The database can be opened with any SQLite tool.
 

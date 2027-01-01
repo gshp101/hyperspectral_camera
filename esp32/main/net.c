@@ -217,6 +217,12 @@ static esp_err_t connect_or_start_ap(void)
         ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "STA mode");
         ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &wc), TAG, "STA config");
         ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "STA start");
+        // The default power save lets the radio sleep between the router's beacons, which adds
+        // delay to every download and page request.
+        esp_err_t ps = esp_wifi_set_ps(WIFI_PS_NONE);
+        if (ps != ESP_OK) {
+            ESP_LOGW(TAG, "Wi-Fi power save stays on: %s", esp_err_to_name(ps));
+        }
         EventBits_t bits = xEventGroupWaitBits(s_events, CONNECTED_BIT | FAILED_BIT, pdFALSE, pdFALSE, pdMS_TO_TICKS(20000));
         if (bits & CONNECTED_BIT) {
             s_station = true;

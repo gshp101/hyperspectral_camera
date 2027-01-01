@@ -1,6 +1,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -517,25 +518,49 @@ static esp_err_t file_get(httpd_req_t *req)
     }
     char path[96];
     snprintf(path, sizeof(path), STORAGE_DIR "/%s", clean);
-    FILE *f = fopen(path, "rb");
-    if (!f) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
         return send_json(req, "404 Not Found", "{\"error\":\"no such file\"}");
     }
     httpd_resp_set_type(req, strstr(clean, ".json") ? "application/json" : "application/octet-stream");
     char disp[96];
     snprintf(disp, sizeof(disp), "attachment; filename=\"%s\"", clean);
     httpd_resp_set_hdr(req, "Content-Disposition", disp);
-    const size_t chunk = 16 * 1024;
-    char *buf = malloc(chunk);
+    // Plain read() into a DMA-capable buffer: whole runs of sectors go straight from the card
+    // to buf. fread() would fetch them 4 KB at a time and copy each one.
+    size_t chunk = 32 * 1024;
+    char *buf = heap_caps_aligned_alloc(128, chunk, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!buf) {
+        chunk = 8 * 1024;
+        buf = heap_caps_aligned_alloc(128, chunk, MALLOC_CAP_DEFAULT);
+    }
     esp_err_t err = buf ? ESP_OK : ESP_ERR_NO_MEM;
-    size_t n;
-    while (err == ESP_OK && (n = fread(buf, 1, chunk, f)) > 0) {
-        err = httpd_resp_send_chunk(req, buf, n);
+    int64_t total = 0, card_us = 0, start = esp_timer_get_time();
+    while (err == ESP_OK) {
+        int64_t t = esp_timer_get_time();
+        ssize_t n = read(fd, buf, chunk);
+        card_us += esp_timer_get_time() - t;
+        if (n < 0) {
+            ESP_LOGE(TAG, "%s: card read failed at byte %lld", clean, total);
+            err = ESP_FAIL;   // closes the connection, so the client sees a cut-off file
+        } else if (n == 0) {
+            break;
+        } else {
+            err = httpd_resp_send_chunk(req, buf, n);
+            total += n;
+        }
     }
     free(buf);
-    fclose(f);
+    close(fd);
     if (err == ESP_OK) {
         err = httpd_resp_send_chunk(req, NULL, 0);
+    }
+    int64_t us = esp_timer_get_time() - start;
+    if (total > 1000000) {
+        // Says which side is slow when a download is: the card or the network.
+        ESP_LOGI(TAG, "%s: sent %.1f MB in %.1f s, %.2f MB/s (card %.1f s, network %.1f s)%s", clean,
+                 total / 1e6, us / 1e6, (double)total / us, card_us / 1e6, (us - card_us) / 1e6,
+                 err == ESP_OK ? "" : ", cut off");
     }
     return err;
 }

@@ -624,6 +624,10 @@ python3 scan_db.py view 12                        # open the cube in hsview
 - Single captures (`IMG_nnnnn`) and calibration shots are not taken in.
 - `sync` refuses while a scan is running, and the scanner's web page may not answer during a
   download.
+- **Slow downloads:** close the scanner's web page, since its viewfinder shares the radio, and
+  connect the computer to the router by cable if you can. The scanner's serial log gives the speed of
+  each download, and how long it waited for the card and for the network. `import` from a card
+  reader avoids Wi-Fi altogether.
 
 `python3 scan_db.py --help` lists the commands. The database can be opened with any SQLite tool.
 

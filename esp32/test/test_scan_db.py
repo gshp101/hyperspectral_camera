@@ -170,6 +170,17 @@ class ScanDbTest(unittest.TestCase):
         self.run_cmd('convert', '1')
         np.testing.assert_array_equal(self.cube(1)['ref'][:H, :N], scene()[:, ::-1])
 
+    def test_shifted_rgb(self):
+        self.run_cmd('sync')
+        before = self.cube(1)
+        self.assertEqual(self.run_cmd('convert', '1', '--shift-rgb', '2', '-3')[0], 0)
+        after = self.cube(1)
+        np.testing.assert_array_equal(after['ref'], before['ref'])
+        np.testing.assert_array_equal(after['lbl'][:-3, 2:], before['lbl'][3:, :-2])
+        self.assertFalse(after['lbl'][-3:].any() or after['lbl'][:, :2].any())
+        self.run_cmd('convert', '1')
+        np.testing.assert_array_equal(self.cube(1)['lbl'], before['lbl'])
+
     def test_view_opens_the_cube(self):
         self.run_cmd('sync')
         log = os.path.join(self.tmp, 'opened')

@@ -51,6 +51,16 @@ import numpy as np
 FRAME_HEADER = struct.Struct('<4sIfIIHHHH')
 
 
+def shifted(rgb, columns, rows):
+    """The picture moved right by columns and down by rows (negative: left, up), black where nothing is left."""
+    out = np.zeros_like(rgb)
+    h, w = rgb.shape[:2]
+    if abs(rows) < h and abs(columns) < w:
+        out[max(rows, 0):h + min(rows, 0), max(columns, 0):w + min(columns, 0)] = \
+            rgb[max(-rows, 0):h + min(-rows, 0), max(-columns, 0):w + min(-columns, 0)]
+    return out
+
+
 def debayer(raw, pattern):
     """Bilinear demosaic of a (h, w) float window; pattern like 'RGGB'. Returns (h, w, 3) RGB."""
     def spread(a):
@@ -201,10 +211,12 @@ class ScanFile:
             lines = lines[np.linspace(0, len(lines) - 1, h).round().astype(int)]
         return cube, lines, None if wl is None else wl[bands].copy()
 
-    def write_hypercube(self, out_path, flip_rows=False, flip_columns=False):
+    def write_hypercube(self, out_path, flip_rows=False, flip_columns=False, shift_rgb=(0, 0)):
         """Writes the hypercube pickle and returns (cube shape, rgb). 'lbl' always has the rows and
-        columns of 'ref', so that hsview takes it as the cube's reference image."""
+        columns of 'ref', so that hsview takes it as the cube's reference image. shift_rgb (columns,
+        rows) moves it over the bands, for a scan whose slit line was in the wrong place."""
         cube, rgb, wl = self.hypercube(flip_rows, flip_columns)
+        rgb = shifted(rgb, *shift_rgb)
         out = {'ref': cube, 'lbl': rgb, 'scan_info': {'header': self.header, 'footer': self.footer}}
         if wl is not None:
             out['wavelengths'] = wl

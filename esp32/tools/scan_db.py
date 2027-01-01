@@ -295,7 +295,7 @@ class ScanDB:
             os.rename(temp_dir, os.path.join(self.root, folder))
         return iden
 
-    def convert(self, iden, flip_rows=None, flip_columns=None):
+    def convert(self, iden, flip_rows=None, flip_columns=None, shift_rgb=(0, 0)):
         cfg = load_config()
         flip_rows = cfg.get('flip_rows', False) if flip_rows is None else flip_rows
         flip_columns = cfg.get('flip_columns', False) if flip_columns is None else flip_columns
@@ -308,7 +308,7 @@ class ScanDB:
         part = os.path.join(folder, cube + '.part')
         try:
             scan = ScanFile(os.path.join(folder, r['name']))
-            shape, rgb = scan.write_hypercube(part, flip_rows, flip_columns)
+            shape, rgb = scan.write_hypercube(part, flip_rows, flip_columns, shift_rgb)
             os.replace(part, os.path.join(folder, cube))
         except (ValueError, KeyError, OSError) as e:
             raise Error('scan %d could not be converted: %s' % (iden, e))
@@ -561,7 +561,7 @@ def cmd_convert(args):
     failed = 0
     for i in ids:
         try:
-            db.convert(i, args.flip_rows, args.flip_columns)
+            db.convert(i, args.flip_rows, args.flip_columns, args.shift_rgb)
         except Error as e:
             print('  ' + str(e))
             failed += 1
@@ -581,6 +581,7 @@ def cmd_path(args):
 
 
 def cmd_view(args):
+    print('The RGB picture is the "Reference image" in hsview, hidden at first: set it to Show or Overlay.')
     # hsview guesses which axis holds the bands, and guesses wrong for a cube with fewer rows
     # than both columns and bands, so tell it.
     try:
@@ -660,6 +661,8 @@ def main(argv=None):
     p = command('convert', cmd_convert, 'Make hypercubes (without ids: for every scan that has none).')
     p.add_argument('ids', type=int, nargs='*')
     flips(p, 'instead of what init saved: ')
+    p.add_argument('--shift-rgb', type=int, nargs=2, default=(0, 0), metavar=('COLUMNS', 'ROWS'),
+                   help='move the RGB picture right and down over the bands (negative: left, up)')
     p = command('view', cmd_view, "Open a scan's hypercube in hsview.")
     p.add_argument('id', type=int)
     p.add_argument('--hsview', default='hsview', help='the viewer\'s command, such as ~/viewer/.venv/bin/hsview')

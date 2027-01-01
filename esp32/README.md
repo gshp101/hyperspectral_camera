@@ -608,7 +608,11 @@ python3 scan_db.py view 12                        # open the cube in hsview
   column per step, with the cube's rows and columns. In hsview, set *Reference* to *Overlay* to
   lay it over the bands, or to *Show* to see it alone. It lines up with the cube only for scans taken
   with the registration calibration; `convert` says so when a scan has none. It is black where the
-  slit line runs outside the webcam's picture.
+  slit line runs outside the webcam's picture. hsview starts with it hidden (*None*).
+- **RGB picture beside the bands?** Then the slit line was in the wrong place on the viewfinder when
+  the scan was taken. Put it right for the next scans (wavelength step, or *Place slit line by hand*).
+  For a scan you have, compare one small bright thing in both pictures and move the RGB picture by the
+  difference, right and down: `scan_db.py convert 12 --shift-rgb 77 -50`.
 - **Which way round:** the registration tells which way up the picture is, and the
   last frame is on the left as on the Pi. If yours come out mirrored or upside down, run
   `scan_db.py init --flip-columns` (or `--flip-rows`) once, then `scan_db.py convert 12` for the ones

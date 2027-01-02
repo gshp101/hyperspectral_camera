@@ -36,6 +36,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -43,6 +44,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 from read_scan import ScanFile
 
@@ -93,14 +95,28 @@ class Scanner:
         if '://' not in address:
             address = 'http://' + address
         self.base = address.rstrip('/')
+        self.numeric = None     # base with the IP address in place of the name
         # Straight to the scanner, whatever proxy the computer uses for the internet.
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def __str__(self):
         return self.base
 
-    def open(self, path):
-        return self.opener.open(self.base + path, timeout=30)
+    def url(self, path):
+        """Looks the name up once: for a .local name a Mac can take 5 s over it, each time."""
+        if self.numeric is None:
+            self.numeric = self.base
+            u = urllib.parse.urlsplit(self.base)
+            if u.scheme == 'http' and u.hostname:
+                try:
+                    ip = socket.getaddrinfo(u.hostname, u.port or 80, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+                    self.numeric = 'http://%s:%d%s' % (ip, u.port or 80, u.path)
+                except OSError:
+                    pass        # the request itself says what is wrong
+        return self.numeric + path
+
+    def open(self, path, **headers):
+        return self.opener.open(urllib.request.Request(self.url(path), headers=headers), timeout=30)
 
     def get(self, path):
         try:
@@ -129,10 +145,21 @@ class Scanner:
         return self.get('/files/index.csv')
 
     def stream(self, name):
-        return self.open('/files/' + urllib.parse.quote(name))
+        """The file as it is on the card. New firmware sends scans compressed when asked to."""
+        r = self.open('/files/' + urllib.parse.quote(name), **{'Accept-Encoding': 'deflate'})
+        return Inflate(r) if r.headers.get('Content-Encoding') == 'deflate' else r
+
+    def timing(self, name):
+        """What the scanner spent the download of this file on, or None (older firmware)."""
+        try:
+            with self.open('/api/download/last') as r:
+                t = json.loads(r.read())
+            return t if t.get('file') == name and t.get('seconds') else None
+        except (OSError, ValueError, http.client.HTTPException):
+            return None
 
     def delete(self, name):
-        req = urllib.request.Request(self.base + '/files/' + urllib.parse.quote(name), method='DELETE')
+        req = urllib.request.Request(self.url('/files/' + urllib.parse.quote(name)), method='DELETE')
         try:
             self.opener.open(req, timeout=30).close()
         except urllib.error.HTTPError as e:
@@ -141,6 +168,28 @@ class Scanner:
             raise Error('the scanner did not delete %s: %s' % (name, e.read().decode('utf-8', 'replace') or e.code))
         except (OSError, http.client.HTTPException) as e:
             raise Error('no answer about deleting %s (%s); run clean again' % (name, getattr(e, 'reason', e)))
+
+
+class Inflate:
+    """Reads a compressed answer as what it was before."""
+    def __init__(self, response):
+        self.response, self.z = response, zlib.decompressobj()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.response.close()
+
+    def read(self, n):
+        while not self.z.eof:
+            data = self.response.read(n)
+            if not data:
+                raise zlib.error('the compressed data ends early')
+            out = self.z.decompress(data)
+            if out:
+                return out
+        return b''
 
 
 class Folder:
@@ -165,6 +214,9 @@ class Folder:
 
     def stream(self, name):
         return open(os.path.join(self.path, name), 'rb')
+
+    def timing(self, name):
+        return None
 
 
 def read_index(data):
@@ -193,9 +245,15 @@ def fetch(source, name, size, dest):
             if shown:
                 print('\r' + ' ' * 70 + '\r', end='')
             if done == size:
+                if size > 1e6:
+                    seconds = max(time.time() - start, 1e-3)
+                    t = source.timing(name)
+                    print('  %s: %.0f MB in %.0f s, %.1f MB/s%s' % (name, size / 1e6, seconds, size / 1e6 / seconds, '' if not t else
+                          ' (sent as %.0f MB; the scanner spent %.0f s on the card, %.0f s on compression, %.0f s on the network)'
+                          % (t['sent'] / 1e6, t['card_s'], t['compress_s'], t['network_s'])))
                 return digest.hexdigest()
             problem = 'got %d of %d bytes' % (done, size)
-        except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError, zlib.error) as e:
             problem = str(e) or type(e).__name__
         print('  %s: %s%s' % (name, problem, ', trying again' if attempt < 2 else ''))
         time.sleep(attempt)

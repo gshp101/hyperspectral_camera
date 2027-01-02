@@ -28,6 +28,7 @@
 #include "net.h"
 #include "web.h"
 #include "c6_update.h"
+#include "huff_deflate.h"
 
 static const char *TAG = "web";
 static SemaphoreHandle_t s_capture_lock;
@@ -509,7 +510,16 @@ static esp_err_t file_delete(httpd_req_t *req)
     return send_json(req, "200 OK", "{\"ok\":true}");
 }
 
-// GET /files/<name> streams a file from the card.
+static char s_last_download[240] = "{}";
+
+// GET /api/download/last: how the last big download went, and which part of it was slow.
+static esp_err_t download_last_get(httpd_req_t *req)
+{
+    return send_json(req, "200 OK", s_last_download);
+}
+
+// GET /files/<name> streams a file from the card. Scans and raw captures go out compressed to
+// clients that take it (browsers and scan_db.py do), as Wi-Fi is the slowest part by far.
 static esp_err_t file_get(httpd_req_t *req)
 {
     char clean[64];
@@ -529,38 +539,74 @@ static esp_err_t file_get(httpd_req_t *req)
     // Plain read() into a DMA-capable buffer: whole runs of sectors go straight from the card
     // to buf. fread() would fetch them 4 KB at a time and copy each one.
     size_t chunk = 32 * 1024;
-    char *buf = heap_caps_aligned_alloc(128, chunk, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    uint8_t *buf = heap_caps_aligned_alloc(128, chunk, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     if (!buf) {
         chunk = 8 * 1024;
         buf = heap_caps_aligned_alloc(128, chunk, MALLOC_CAP_DEFAULT);
     }
     esp_err_t err = buf ? ESP_OK : ESP_ERR_NO_MEM;
-    int64_t total = 0, card_us = 0, start = esp_timer_get_time();
-    while (err == ESP_OK) {
+    hd_t *hd = NULL;
+    uint8_t *packed = NULL;
+    char accept[64] = "";
+    httpd_req_get_hdr_value_str(req, "Accept-Encoding", accept, sizeof(accept));   // too long: cut off, still useful
+    if (buf && strstr(accept, "deflate") && (strstr(clean, ".hsi") || strstr(clean, ".r10"))) {
+        hd = heap_caps_malloc_prefer(sizeof(*hd), 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
+        packed = heap_caps_malloc_prefer(HD_OUT_SIZE(chunk), 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
+        if (hd && packed) {
+            hd_init(hd);
+            httpd_resp_set_hdr(req, "Content-Encoding", "deflate");
+        } else {   // short of memory: send it as it is
+            free(hd);
+            free(packed);
+            hd = NULL;
+            packed = NULL;
+        }
+    }
+    int64_t total = 0, sent = 0, card_us = 0, pack_us = 0;
+    const int64_t start = esp_timer_get_time();
+    bool end = false;
+    while (err == ESP_OK && !end) {
         int64_t t = esp_timer_get_time();
-        ssize_t n = read(fd, buf, chunk);
+        const ssize_t n = read(fd, buf, chunk);
         card_us += esp_timer_get_time() - t;
         if (n < 0) {
             ESP_LOGE(TAG, "%s: card read failed at byte %lld", clean, total);
             err = ESP_FAIL;   // closes the connection, so the client sees a cut-off file
-        } else if (n == 0) {
             break;
-        } else {
-            err = httpd_resp_send_chunk(req, buf, n);
-            total += n;
+        }
+        end = n == 0;
+        total += n;
+        const uint8_t *out = buf;
+        size_t len = n;
+        if (hd) {
+            t = esp_timer_get_time();
+            len = hd_block(hd, buf, n, end, packed);
+            pack_us += esp_timer_get_time() - t;
+            out = packed;
+        }
+        if (len) {
+            err = httpd_resp_send_chunk(req, (const char *)out, len);
+            sent += len;
         }
     }
+    free(packed);
+    free(hd);
     free(buf);
     close(fd);
     if (err == ESP_OK) {
         err = httpd_resp_send_chunk(req, NULL, 0);
     }
-    int64_t us = esp_timer_get_time() - start;
+    const int64_t us = esp_timer_get_time() - start;
     if (total > 1000000) {
-        // Says which side is slow when a download is: the card or the network.
-        ESP_LOGI(TAG, "%s: sent %.1f MB in %.1f s, %.2f MB/s (card %.1f s, network %.1f s)%s", clean,
-                 total / 1e6, us / 1e6, (double)total / us, card_us / 1e6, (us - card_us) / 1e6,
+        // Says which side is slow when a download is: the card, the compression or the network.
+        const double net_s = (us - card_us - pack_us) / 1e6;
+        ESP_LOGI(TAG, "%s: %.1f MB as %.1f MB in %.1f s, %.2f MB/s (card %.1f s, compression %.1f s, network %.1f s)%s", clean,
+                 total / 1e6, sent / 1e6, us / 1e6, (double)total / us, card_us / 1e6, pack_us / 1e6, net_s,
                  err == ESP_OK ? "" : ", cut off");
+        snprintf(s_last_download, sizeof(s_last_download),
+                 "{\"file\":\"%s\",\"ok\":%s,\"bytes\":%lld,\"sent\":%lld,\"seconds\":%.1f,\"card_s\":%.1f,"
+                 "\"compress_s\":%.1f,\"network_s\":%.1f}",
+                 clean, err == ESP_OK ? "true" : "false", total, sent, us / 1e6, card_us / 1e6, pack_us / 1e6, net_s);
     }
     return err;
 }
@@ -1243,6 +1289,7 @@ esp_err_t web_start(void)
         {.uri = "/api/camera/preview", .method = HTTP_GET, .handler = camera_preview_get},
         {.uri = "/api/files", .method = HTTP_GET, .handler = files_get},
         {.uri = "/files/*", .method = HTTP_GET, .handler = file_get},
+        {.uri = "/api/download/last", .method = HTTP_GET, .handler = download_last_get},
         {.uri = "/files/*", .method = HTTP_DELETE, .handler = file_delete},
         {.uri = "/api/motor/status", .method = HTTP_GET, .handler = motor_status_get},
         {.uri = "/api/motor/calibrate", .method = HTTP_POST, .handler = motor_calibrate_post},

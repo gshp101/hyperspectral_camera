@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zlib
 
 import numpy as np
 
@@ -73,19 +74,30 @@ class FakeScanner(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        s = self.server
+        s, encoding = self.server, None
         s.requests.append(self.path)
         if self.path == '/api/scan/status':
             body = json.dumps({'state': s.state}).encode()
         elif self.path == '/api/files':
             body = json.dumps([{'name': n, 'bytes': len(d)} for n, d in s.files.items()]).encode()
+        elif self.path == '/api/download/last' and s.compress:
+            body = json.dumps(s.last).encode()
         elif self.path.startswith('/files/') and self.path[7:] in s.files:
             body = s.files[self.path[7:]]
+            if s.compress and self.path.endswith('.hsi') and 'deflate' in self.headers.get('Accept-Encoding', ''):
+                packed = zlib.compress(body)
+                s.last = {'file': self.path[7:], 'ok': True, 'bytes': len(body), 'sent': len(packed), 'seconds': 9.0,
+                          'card_s': 2.0, 'compress_s': 3.0, 'network_s': 4.0}
+                body = packed[:-6] + bytes(6) if s.damage else packed
+                s.damage = max(s.damage - 1, 0)
+                encoding = 'deflate'
         else:
             self.send_error(404)
             return
         self.send_response(200)
         self.send_header('Transfer-Encoding', 'chunked')    # like httpd_resp_send_chunk
+        if encoding:
+            self.send_header('Content-Encoding', encoding)
         self.end_headers()
         for i in range(0, len(body), 1000):
             if s.break_off and self.path.endswith('.hsi') and i >= 3000:
@@ -110,6 +122,7 @@ class ScanDbTest(unittest.TestCase):
         scan_db.CONFIG = os.path.join(tmp.name, 'config.json')
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakeScanner)
         self.server.old_firmware = False
+        self.server.compress, self.server.damage, self.server.last = False, 0, {}
         self.server.state, self.server.break_off, self.server.requests = 'idle', 0, []
         self.server.files = {
             'SCAN_00003.hsi': scan_bytes(), 'SCAN_00003_ov0.jpg': b'jpeg', 'IMG_00001.r10': b'x', 'calibration.json': b'{}',
@@ -169,6 +182,26 @@ class ScanDbTest(unittest.TestCase):
         self.run_cmd('init', '--flip-columns')          # kept for every cube
         self.run_cmd('convert', '1')
         np.testing.assert_array_equal(self.cube(1)['ref'][:H, :N], scene()[:, ::-1])
+
+    def test_compressed_download(self):
+        self.server.compress = True
+        big = scan_bytes(comment='x' * 1200000)     # over 1 MB: its timing is reported
+        self.server.files['SCAN_00003.hsi'] = big
+        self.server.damage = 1                      # the first copy arrives damaged
+        code, out = self.run_cmd('sync')
+        self.assertEqual(code, 0, out)
+        self.assertIn('trying again', out)
+        self.assertIn('the scanner spent 2 s on the card, 3 s on compression, 4 s on the network', out)
+        self.assertEqual(len(self.downloads()), 2)
+        with open(os.path.join(self.disk, self.rows()[0]['folder'], 'SCAN_00003.hsi'), 'rb') as f:
+            self.assertEqual(f.read(), big)
+
+    def test_compressed_download_cut_off(self):
+        self.server.compress, self.server.break_off = True, 2
+        self.server.files['SCAN_00003.hsi'] = scan_bytes(comment=os.urandom(4000).hex())
+        code, out = self.run_cmd('sync')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.downloads()), 3)
 
     def test_shifted_rgb(self):
         self.run_cmd('sync')
